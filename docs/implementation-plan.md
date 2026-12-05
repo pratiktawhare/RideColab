@@ -594,192 +594,249 @@ Badges: New (0-20) | Regular (21-50) | Trusted (51-75) | Verified (76-100).
 
 ---
 
-# PHASE 11 — Communities and Admin Panel
+# PHASE 11 — Communities, Ride Alerts & Admin Operations Console
+
+## Real-World Carpool Standard (How Leading Platforms Work)
+In production peer carpooling & daily commuter apps:
+- **Ride Alerts (Event-Driven Supply Watch)**: When passengers find no match for a route/time, they tap **"Create Ride Alert"**. Whenever a driver publishes a trip whose corridor overlaps that alert, an event triggers instant push + in-app notifications.
+- **Open Frictionless Community Joining**: In campus and city commuter networks, anyone can browse approved communities and **join in 1 tap without approval queues or domain email barriers**. Invite codes work as a quick shortcut link, while an optional **Peer Vouch badge** rewards trusted regulars without blocking newcomers.
+- **Dedicated Trust & Safety Triage**: Admin consoles are not simple CRUD tables; they prioritize **live SOS alerts**, **abuse/report workflows with audit trails**, **cancellation-streak overrides**, and **live matching/cost parameters**.
 
 ## Goals
-Community request/approval/join, feed, rides-needed board, leaderboard, announcements;
-full admin web panel (users, reports, communities, fuel prices, config, SOS log, stats).
+Build verified Campus/Workplace **Communities**, event-driven **Ride Alerts**, structured **Rides-Needed requests**, fair **Eco Leaderboards**, an **in-app Notification Inbox**, and the production **Admin Operations Console** (`admin/`).
 
-## Community Flow
-1. User submits request form → `pending` community in DB.
-2. Admin approves in admin panel → 6-char alphanumeric invite code generated.
-3. User enters invite code → joined instantly. Labelled "Joined via invite code" — no per-user verification.
+## Detailed Scope
 
-## Admin Panel Sections
-- **Dashboard**: stats cards (users, active trips, reports pending, communities).
-- **Users**: search/filter table, suspend/unsuspend.
-- **Reports**: list, mark reviewed.
-- **Communities**: pending/approved list, approve/reject, create directly, view invite code.
-- **Fuel prices**: editable table.
-- **App config**: key-value editor for all app_config rows.
-- **SOS log**: all SOS events with timestamp and user info.
-- **Stats**: daily trips chart, weekly active users.
+### A. Communities & Open Membership (`client/(tabs)/community.tsx` + `server/`)
+1. **Open 1-Tap Join + Invite Code Shortcut**:
+   - **Browse & Join Instantly**: Any logged-in user can browse active communities (`GET /communities`) and tap **Join** (`POST /communities/:id/join`) to become a member immediately—no approval wait, no domain email required, and no gatekeeping.
+   - **Invite Code Shortcut**: Every community still has a shareable 6-char invite code (`POST /communities/join-by-code`) so classmates/friends can jump directly into the group via code or leave anytime (`DELETE /communities/:id/leave`).
+   - **Optional Peer Vouch Badge**: Existing members can optionally tap **"Vouch Classmate / Co-Worker"** (`POST /communities/:id/vouch`) to award an extra `Verified` trust badge, without restricting anyone from joining, posting, or booking rides.
+2. **Community Creation Request & Approval**: User submits request (`pending`) → Admin reviews/approves in Admin Console → auto-generates rotatable invite code & notifies creator.
+3. **Structured "Rides Needed" Board** (`GET/POST /communities/:id/rides-needed`):
+   - Passengers post structured requests (`origin`, `destination`, `depart_window`, `seats_needed`) instead of unstructured chat spam.
+   - Drivers in that community can tap **"Offer Ride for This Route"** (pre-filling `post-trip.tsx`).
+4. **Community Feed & Announcements**: Lightweight pinned organizer notices + community-only ride filter toggle in `search-rides.tsx`.
+5. **Anti-Gaming Leaderboard** (`GET /communities/:id/leaderboard`, cached 1 h):
+   - Ranks members by **completed rides with ≥ 1 confirmed/boarded booking**, **kg CO₂ avoided**, and **trust score** (empty self-trips excluded).
 
-## API Endpoints (new)
+### B. Event-Driven Ride Alerts & Notification Center
+1. **Ride Alerts (`ride_alerts` table)**:
+   - Shown automatically on empty/low search results in `search-rides.tsx` (`"🔔 Notify me when a driver posts this route"`).
+   - Hooked into `POST /api/v1/trips`: on every new trip, run a fast PostGIS `ST_DWithin(route, alert_origin, radius)` + tail-segment `alert_dest` check + time window check and dispatch Expo Push + DB `notifications` row to matching subscribers.
+2. **In-App Notification Center (`client/app/notifications.tsx`)**:
+   - Surfaces the existing `notifications` table (bell badge on Home) for booking approvals, Boarding OTPs, ride cancellations, SOS updates, and Ride Alert matches (`GET /notifications`, `PATCH /notifications/:id/read`, `POST /notifications/read-all`).
+
+### C. Admin Operations Console (`admin/` — React + Vite + TypeScript)
+1. **Auth Guard**: Dedicated admin login (`requireAdmin`), non-admin JWT returns `403`.
+2. **Overview & Telemetry**: Active rides today, registered users, pending communities, open reports, open SOS alerts, DB storage size & ORS/Photon/OSRM cache hit stats.
+3. **Live Safety & SOS Triage**: Real-time open `sos_alerts` queue showing map coordinates, user phone, emergency contacts, and trip route, with **"Mark Resolved + Audit Note"**.
+4. **Reports & Abuse Moderation**: Queue (`pending` → `investigating` → `resolved` / `dismissed`) with inline **Warn**, **Reset Cancellation Streak**, or **Suspend/Unsuspend User**, every action recorded in `admin_audit_log`.
+5. **Communities Manager**: Approve/reject new community requests, create communities directly, and rotate invite codes.
+6. **Cost-Sharing & Platform Config**: Live editors for `fuel_prices` and `app_config` (`fare.real_world_factor`, `fare.car_maintenance_per_km`, `fare.bike_maintenance_per_km`, `trip.weekly_limit`, demo OTP flags).
+
+## Database & API Endpoints (new)
+- **Migration**: `009_communities_alerts_admin.sql` (`ride_alerts`, `community_rides_needed`, `community_posts`, `community_members.vouched_by` / `is_verified_member`, `reports.status` / `resolution_note`).
 | Method | Path | Auth | Description |
 |---|---|---|---|
 | POST | /communities/request | JWT | Request a new community |
-| GET | /communities | JWT | List approved communities |
-| POST | /communities/:id/join | JWT | Join via invite code |
-| GET | /communities/:id/feed | JWT | Community feed |
-| POST | /communities/:id/posts | JWT | Create post |
-| GET | /communities/:id/leaderboard | JWT | Leaderboard (cached 1 h) |
-| GET | /communities/:id/rides-needed | JWT | Rides-needed board |
-| POST | /admin/communities/:id/approve | admin JWT | Approve community |
-| GET | /admin/stats | admin JWT | Dashboard stats |
-| GET | /admin/users | admin JWT | User management |
-| PATCH | /admin/users/:id/suspend | admin JWT | Suspend user |
-| GET | /admin/reports | admin JWT | Reports list |
-| GET | /admin/sos-log | admin JWT | SOS events |
-| GET/PATCH | /admin/config | admin JWT | App config read/write |
+| GET | /communities | JWT | List approved + my communities |
+| POST | /communities/:id/join | JWT | Join any community instantly in 1 tap |
+| POST | /communities/join-by-code | JWT | Shortcut join via 6-char invite code |
+| DELETE | /communities/:id/leave | JWT | Leave a community |
+| POST | /communities/:id/vouch | JWT | Optional peer-vouch for fellow member trust badge |
+| GET/POST | /communities/:id/rides-needed | JWT | List & post structured passenger ride requests |
+| GET/POST | /communities/:id/posts | JWT | Community announcements & feed |
+| GET | /communities/:id/leaderboard | JWT | Anti-gaming eco/reliability leaderboard |
+| GET/POST/DELETE | /ride-alerts(/:id) | JWT | Create/manage automated route alerts |
+| GET/PATCH | /notifications(/:id/read) | JWT | In-app notification inbox & read status |
+| GET/POST | /admin/stats, /admin/communities/:id/approve | admin JWT | Dashboard metrics & community approvals |
+| GET/PATCH | /admin/users(/:id/suspend) | admin JWT | User search & suspension |
+| GET/PATCH | /admin/reports(/:id) | admin JWT | Report moderation queue |
+| GET/PATCH | /admin/sos-log(/:id/resolve) | admin JWT | Live SOS triage |
+| GET/PATCH | /admin/fuel-prices, /admin/config | admin JWT | Live fuel prices & app_config editor |
 
 ## Acceptance Checklist
-- [ ] Community request → admin approves → invite code → user joins.
-- [ ] Community-only search (community_id filter) works.
-- [ ] Admin panel login with non-admin creds → 403.
-- [ ] Admin edits fuel price → server uses new value.
-- [ ] Leaderboard ranks users correctly.
+- [ ] Any user can browse communities and join in 1 tap (or via invite code) with zero approval barriers.
+- [ ] Community-filtered search (`community_id`) and leave/rejoin work seamlessly.
+- [ ] Passenger creates Ride Alert → rider posts matching trip → passenger receives push + in-app notification.
+- [ ] Admin console resolves SOS alert & updates fuel price; `admin_audit_log` records both actions.
+- [ ] Non-admin JWT accessing `/admin/*` receives `403`.
 
 ---
 
-# PHASE 12 — Creative Features Pack
+# PHASE 12 — Smart Commuter Experience, Verification Tier & Offline Resilience
+
+## Real-World Carpool Standard (How Leading Platforms Work)
+Daily commuting apps succeed on speed-to-book and mutual accountability:
+- **Saved Places (1-Tap Commute Presets)**: Commuters rarely type addresses twice; **Home**, **College/Office**, and **Transit Hub** pins populate search/post forms immediately.
+- **Masked Contact & Progressive Trust (`docs/user-verification-plan.md`)**: Personal phone numbers and emails stay private on search cards, with verified contact details revealed only after booking confirmation.
+- **Proactive Weather & Timetable Prompts**: Useful commuter alerts only trigger when relevant (e.g., high rain chance for two-wheelers, or matching rides found for a user's saved 8:30 AM weekday routine).
+- **Zero-Friction Cash Cost Sharing**: In direct-settlement carpools (no platform payments), multi-day carpool groups track shared turns/rides cleanly as an **informal trip tally** rather than handling money.
 
 ## Goals
-Rain mode, timetable suggestions + reminders, commute pools, preferences,
-savings dashboard + badges, quick-picks, shareable trip card, offline handling.
+Implement **Saved Places**, **Verification & Privacy Controls**, **Pune Rain Mode**, **Smart Commute Schedules**, **Informal Carpool Groups**, full **Savings & Eco Badges Dashboard**, **Shareable Trip Cards**, and **Offline Action Queuing**.
 
 ## Feature Summary
-| Feature | Implementation |
+| Feature | Practical Implementation |
 |---|---|
-| Rain mode | Open-Meteo API (cache 1 h); warning if precipitation > 50% at departure hour for bike rides; "Switch to car" button |
-| Timetable suggestions | `schedules` table; daily cron 7 AM sends push "Leave by X:XX to catch a ride" |
-| Commute pools | `pools` table; pool members get priority booking; weekly ledger auto-created |
-| Savings dashboard | Money saved, CO2 avoided (tree animation), streak, badges grid, community leaderboard widget |
-| Badges | first_ride, ten_trips, eco_warrior, reliable_rider, trusted_commuter, community_star — auto-awarded |
-| Quick-picks | Pune landmarks chip bar; Home/College/Office saved places in Account |
-| Shareable trip card | react-native-view-shot → image (route + savings + branding); native share sheet |
-| Offline handling | netinfo detect; queue mutations in Zustand persist store; retry on reconnect; cached results banner |
+| **Saved Places (`PlaceSearch` integration)** | `user_saved_places` table (`Home`, `College/Work`, custom pins); surfaced at top of `PlaceSearch.tsx` right under `Use Current Location`. |
+| **Verification Ladder (Optional / Config-gated)** | Uses Firebase Auth `sendEmailVerification()` (1,000/day free, zero SMTP ports on Render & zero custom domain) + optional Firebase Phone Auth / Brevo HTTPS API (`docs/user-verification-plan.md`); phone masked until booking `accepted`. |
+| **Smart Rain Mode (Open-Meteo, 1 h cache)** | `GET /weather/pune` hourly precipitation check around `depart_at`: warns bike riders if rain probability ≥ 50% (suggests carpool switch), offers passengers a 1-tap **"Filter Cars Only"** button. |
+| **Commute Schedules & Smart Reminders** | `schedules` table (days of week + time + route); cron checks if matching open rides exist before notifying commuters (`"2 rides match your 8:30 AM Hinjewadi commute"`), eliminating spam alerts. |
+| **Carpool Groups & Informal Tally** | `pools` table for recurring hostel/office buddies with priority visibility and a non-monetary **ride-turn / settled-in-person tally** (strictly respects the Money Rule: ₹0 handled by app). |
+| **Savings Dashboard & Eco Badges (`savings.tsx`)** | Connects to `GET /users/me/savings`: money saved, kg CO₂ avoided, equivalent trees, weekly streak, and auto-awarded badges (`first_ride`, `ten_trips`, `eco_warrior`, `reliable_host`, `trusted_commuter`). |
+| **Shareable Impact Card** | `react-native-view-shot` + `expo-sharing` generating a clean route + CO₂ impact card image for WhatsApp/Instagram without external tracking links. |
+| **Offline Resilience** | `@react-native-community/netinfo` banner + Zustand persisted queue for offline rating submissions, cash settlement marks, and safe-arrival check-ins that auto-flush on reconnect. |
 
 ## API Endpoints (new)
 | Method | Path | Auth | Description |
 |---|---|---|---|
-| GET | /weather/pune | none | Rain forecast (Open-Meteo, cached) |
-| GET/POST/DELETE | /users/me/schedules(/:id) | JWT | Timetable CRUD |
-| GET | /users/me/schedule-suggestions | JWT | Today's suggested rides |
-| GET/POST | /pools(/:id/join) | JWT | Pools list + join |
-| GET | /users/me/badges | JWT | My badges |
+| GET/POST/DELETE | /users/me/saved-places(/:id) | JWT | Saved Home/College/Work pins CRUD |
+| POST | /auth/verify-email, /auth/verify-phone | JWT | OTP verification endpoints (demo-bypassable via config) |
+| GET | /weather/pune | none | Hourly Pune rain forecast (Open-Meteo, cached 1 h) |
+| GET/POST/DELETE | /users/me/schedules(/:id) | JWT | Recurring commute schedule CRUD |
+| GET | /users/me/schedule-suggestions | JWT | Matching rides for today's scheduled commute |
+| GET/POST | /pools(/:id/join) | JWT | Commute pools + buddy tally |
+| GET | /users/me/badges | JWT | Earned + upcoming achievement badges |
 
 ## Acceptance Checklist
-- [ ] Rain warning appears when precipitation > 50% (mocked).
-- [ ] Schedule → push notification fires at correct time.
-- [ ] Pool → trip → ledger entry created after completion.
-- [ ] `first_ride` badge auto-awarded after first completed trip.
-- [ ] Shareable card captures and opens share sheet.
-- [ ] Offline: rate trip offline → queues → submits on reconnect.
+- [ ] Saved Place ("College") appears in `PlaceSearch.tsx` and fills search/publish in 1 tap.
+- [ ] Rain warning appears on bike rides when hourly forecast ≥ 50% (verified with mocked response).
+- [ ] Schedule cron sends notification only when matching rides exist or departure is imminent.
+- [ ] `first_ride` badge auto-awards upon first completed booking/trip.
+- [ ] Offline rating queues in persisted store and succeeds automatically on reconnect.
 
 ---
 
-# PHASE 13 — Data Science
+# PHASE 13 — Data Science, Route Simulation & Ranking Calibration
+
+## Real-World Carpool Standard (How Leading Platforms Work)
+Real-world carpooling ranking goes beyond raw straight-line proximity:
+- **Two-Sided Acceptance Propensity**: Matches must optimize for *both* route overlap and the likelihood the driver accepts / completes the ride (factoring trust score, historical cancellation rate, instant book, and live vs pre-booked status).
+- **Multi-Stop Corridor Efficiency**: Supporting intermediate stopovers and sub-route tail matching dramatically lifts match rates on sparse commuter networks compared to point-to-point search.
+- **Reproducible Offline Evaluation + Safe Online Feature Serving**: Models are trained and evaluated offline, and only lightweight calibrated weights or precomputed user reliability features are served in low-latency API paths.
 
 ## Goals
-Local Python notebooks: Pune trip simulator, baseline vs corridor matching comparison,
-learned ranking weights exported to ranking_weights.json, evaluation write-up.
-All results labelled **SIMULATED**.
+Build local Python simulation & evaluation notebooks (`notebooks/`) comparing **Point-to-Point Baseline**, **Direct Corridor Matching**, and **Stopover + Sub-Route Tail Matching** on Pune's road graph, train acceptance/ranking models incorporating our real product signals, export calibrated weights to `ranking_weights.json`, and summarize real DB + simulated metrics in `docs/evaluation.md`.
+*All synthetic outputs must remain explicitly labelled **SIMULATED**.*
 
-## Notebooks
+## Notebooks (`notebooks/`)
 | Notebook | Content |
 |---|---|
-| 01_network.ipynb | OSMnx Pune driving network; cached as pune_network.graphml |
-| 02_simulator.ipynb | 5,000 synthetic trips + 8,000 requests (Pune zones, peak distributions) |
-| 03_baseline.ipynb | Nearest-start-point matching; compute match rate, detour, wait, seats filled |
-| 04_corridor_matching.ipynb | Shapely buffer corridor match; compare to baseline |
-| 05_acceptance_simulation.ipynb | Simulate accept/reject; generate 10,000 training rows |
-| 06_model.ipynb | Logistic regression + optional gradient boosting; export ranking_weights.json |
-| 07_pickup_clustering.ipynb | DBSCAN on pickup points (optional) |
-| 08_demand_heatmap.ipynb | Morning/evening peak heatmap (optional) |
+| `01_pune_network.ipynb` | Extract Pune Metro driving graph via `OSMnx` (`Katraj`, `Hinjewadi`, `Kothrud`, `Viman Nagar`, `Swargate`, `Narhe`), cached locally as `pune_network.graphml`. |
+| `02_commuter_simulator.ipynb` | Generate 5,000 synthetic trips (including multi-stopover & live en-route variants) + 8,000 passenger requests across Pune peak/off-peak windows. |
+| `03_matching_comparison.ipynb` | Benchmark 3 strategies: (a) Nearest-origin/dest baseline, (b) Single-corridor match, (c) Stopover + sub-route tail match (`ST_LineSubstring` equivalent); measure match rate, detour km, walking m, seat occupancy. |
+| `04_ranking_model.ipynb` | Simulate realistic accept/board/complete outcomes (10,000 interaction rows using overlap, time fit, detour, trust, instant_book, en-route status, chat/comfort prefs); compare Logistic Regression vs Gradient Boosted Trees (PR-AUC / ROC-AUC, NDCG@5). |
+| `05_export_and_telemetry.ipynb` | Export normalized ranking coefficients to `server/src/data/ranking_weights.json` (triggering hot-reload in Node server) + optionally pull anonymized aggregate DB stats from RideColab for pilot baseline metrics. |
+| `06_demand_hotspots.ipynb` | *(Optional)* DBSCAN hotspot clustering of pickup demand & peak commute heatmaps across Pune. |
 
 ## Output
-- `server/src/data/ranking_weights.json` updated with learned coefficients.
-- Server reloads weights with 60 s TTL — no restart needed.
-- `docs/evaluation.md` with metrics table (SIMULATED label on every result).
+- Updated `server/src/data/ranking_weights.json` (plus extended optional signals in `matching.ts` such as `instant_book` boost & cancellation reliability penalty).
+- Completed [evaluation.md](file:///d:/Projects/RideColab/docs/evaluation.md) with comparison tables, charts, latency benchmarks, and explicit **SIMULATED** labels.
 
 ## Acceptance Checklist
-- [ ] All 6 main notebooks run to completion.
-- [ ] AUC > 0.7 (simulated) printed by 06_model.ipynb.
-- [ ] ranking_weights.json updated; search score order changes.
-- [ ] docs/evaluation.md has metrics table + SIMULATED disclaimer.
+- [ ] Notebooks `01`–`05` execute cleanly end-to-end with reproducible seeds.
+- [ ] Quantitative comparison proves Stopover + Sub-Route Tail matching improves match rate over point-to-point baseline.
+- [ ] Ranking model achieves **ROC-AUC ≥ 0.75 (simulated)** and exports valid JSON weights to `ranking_weights.json`.
+- [ ] `matching.ts` hot-reloads new weights without server restart and visibly updates search ordering.
+- [ ] `docs/evaluation.md` cleanly distinguishes simulated scale benchmarks from real pilot DB telemetry.
 
 ---
 
-# PHASE 14 — Hardening and Polish
+# PHASE 14 — Hardening, Security, Compliance & Storage Polish
+
+## Real-World Carpool Standard (How Leading Platforms Work)
+Before public pilot testing, real-world peer-mobility apps harden four pillars:
+1. **Strict Authorization & Socket Isolation**: Every room (`join_trip`), booking detail, and live tracking stream enforces participant checks server-side.
+2. **DPDP Act / GDPR Data Lifecycle & Storage Hygiene**: Users have self-serve **Data Export** ("What data we store") and **Account Deletion/Anonymisation**, while ephemeral GPS history (`live_locations`), expired tokens, stale caches, and old alerts are automatically purged daily so database storage never bloats.
+3. **Resilient Mobile UX**: Root Error Boundaries prevent white-screen crashes, offline/cold-start states degrade gracefully, and list rendering uses tuned virtualization.
+4. **Query, Index & Geometry Optimization**: Spatial PostGIS queries are audited with `EXPLAIN ANALYZE` for GiST index usage, and route polylines are simplified (`ST_SimplifyPreserveTopology`) so trip rows stay tiny without sacrificing corridor accuracy.
 
 ## Goals
-E2E tests, security review, privacy + legal screens, i18n completion (en/hi/mr),
-accessibility, performance pass, empty/error states, UI polish to the design direction.
+Complete end-to-end automated testing (`Supertest` + `Playwright` + client smoke tests), security/socket audit, DPDP Act 2023 privacy & data-export screens, Postgres daily storage hygiene & polyline optimization, Redis-backed ephemeral caching (`Upstash`), full `en/hi/mr` i18n coverage, accessibility pass, SQL index audit, and UI polish across all screens.
 
 ## Key Tasks
-1. **E2E**: Supertest — full server flow (register→trip→book→rate). Playwright — admin panel
-   (approve community, edit fuel price). At least 5 test scenarios.
-2. **Security**: `npm audit`; auth rate limit (5 attempts/15 min/IP); parameterised SQL only;
-   JWT expiry + invalid signature rejection; CORS whitelist; Helmet headers.
-3. **Privacy screens**: Consent re-display if updated; "Delete my data"; "What data we store"
-   (reference DPDP Act 2023).
-4. **Legal screens**: Disclaimer — "Cost-sharing only. Not a taxi service. No commission.
-   Student project. Not a licensed transport service." Terms and Privacy Policy as Markdown
-   rendered in-app. `docs/legal-note.md` completed with Maharashtra Motor Vehicle Aggregator
-   Rules 2026 reference.
-5. **i18n**: Complete en/hi/mr for all screens. Label: "machine-translated — verify before production."
-6. **Accessibility**: accessibilityLabel + accessibilityRole on all interactive elements;
-   44px touch targets; ≥ 4.5:1 contrast; TalkBack test.
-7. **Performance**: `compression` middleware; `EXPLAIN ANALYZE` search query (verify GiST);
-   Neon keep-alive query on startup; FlatList with getItemLayout for match results.
-8. **UI polish**: All colours from tokens; smooth transitions; MatchCard final style;
-   loading states on all buttons; zero layout jumps; no blank screens.
+1. **Automated Testing Expansion**:
+   - **Server E2E (`Supertest`)**: Complete multi-user journeys (register → vehicle → post with stopovers → ride alert → search → book → OTP board → live share → complete → rate → savings → community → admin moderation).
+   - **Admin Web E2E (`Playwright`)**: Admin login, community approval, report resolution, SOS triage, fuel price update (≥ 5 core scenarios).
+   - **Client Component Smoke Tests (`RNTL`)**: Fare validation display, `PlaceSearch`, `RouteMapLayout` props, and offline queue store.
+2. **Security, Socket & Auth Hardening**:
+   - `npm audit --audit-level=high` across `server`, `client`, `admin` (0 High/Critical vulnerabilities in runtime deps).
+   - Strict brute-force rate limiting on `/auth/login`, `/auth/register`, OTP endpoints (`429` after threshold).
+   - Audit Socket.io `join_trip` & chat handlers to verify trip/booking participant ownership on every event.
+   - Audit PII masking across `POST /search/rides`, `GET /trips/:id`, and `GET /share/:token` (no raw emails, passwords, or private contacts exposed).
+3. **DPDP Act 2023 Privacy, Legal Compliance & Daily Storage Hygiene**:
+   - In-app **Privacy & Data Control** screen (`account.tsx` → Privacy): JSON **Export My Data** (`GET /users/me/export`), **Delete / Anonymise Account** (`DELETE /users/me`), purpose disclosure, and updated consent prompt if `CONSENT_VERSION` changes.
+   - Completed [legal-note.md](file:///d:/Projects/RideColab/docs/legal-note.md) + accessible in-app **Terms, Privacy Policy & Non-Commercial Cost-Sharing Disclaimer** screen referencing Maharashtra Motor Vehicle Aggregator Rules 2026.
+   - **Ephemeral `live_locations` Optimization**: Store live trip GPS in **Upstash Redis** (2-min TTL) when `REDIS_URL` is configured, or **UPSERT** 1 row per `(trip_id, user_id)` in Postgres instead of appending unbounded breadcrumb rows.
+   - **Daily Storage Cleanup Job (`POST /api/v1/admin/maintenance/cleanup` + Admin "Run Cleanup" button)**: Secured via admin auth or `x-cron-secret`, purging daily:
+     - `live_locations` older than 2 hours or belonging to completed/cancelled trips
+     - Expired or revoked `refresh_tokens`
+     - Expired `geocoding_cache` (`expires_at < NOW()` — plus shift geocoding reads/writes to Upstash Redis `EX 86400` when active)
+     - Unused `route_cache` entries older than 60–90 days (`last_used_at`)
+     - Expired `ride_alerts` (`depart_to < NOW() - INTERVAL '2 days'`), read `user_notifications` > 30 days old, and past `community_rides_needed` > 7 days old.
+   - **Polyline Simplification**: Apply `ST_SimplifyPreserveTopology(..., 0.0001)` (~11m tolerance) on `POST /trips` before storing `trips.route` / `route_geojson`, cutting trip row geometry weight by 60–80%.
+4. **i18n Completion (`en` / `hi` / `mr`)**:
+   - Translate all new screens (`trip-detail`, `ride-detail`, `post-trip`, `community`, `savings`, `notifications`, `privacy`) cleanly, marking machine-translated keys for native review before public launch.
+5. **Accessibility & Performance**:
+   - Add `accessibilityLabel`, `accessibilityRole`, ≥ 44px touch targets, and light/dark contrast checks across interactive elements.
+   - Run `EXPLAIN (ANALYZE, BUFFERS)` on `SEARCH_SQL` (verifying GiST index on `trips.route`) and verify Neon DB table sizes & autovacuum stats after cleanup.
+   - Add React **ErrorBoundary** in `_layout.tsx` + consistent empty/loading/error states so zero blank screens occur.
 
 ## Acceptance Checklist
-- [ ] `npm audit --audit-level=high` → 0 HIGH/CRITICAL.
-- [ ] E2E: register→savings flow completes without error.
-- [ ] 6th login attempt within 15 min → 429.
-- [ ] TalkBack reads "Post a ride" button correctly.
-- [ ] `EXPLAIN ANALYZE` shows GiST index on search query.
-- [ ] Legal disclaimer accessible from Account → About.
-- [ ] Zero blank screens anywhere in the app.
+- [ ] `npm audit --omit=dev --audit-level=high` shows 0 High/Critical production vulnerabilities.
+- [ ] Full Supertest + Playwright E2E suites pass after final hardening edits.
+- [ ] 6th rapid failed login returns `429`; unauthorized `join_trip` Socket event is rejected.
+- [ ] `GET /users/me/export` returns complete user JSON; `DELETE /users/me` anonymises PII while preserving integrity.
+- [ ] `live_locations` keeps ≤ 1 row per active trip user (or uses Redis TTL); `POST /admin/maintenance/cleanup` purges stale tokens/caches/alerts cleanly.
+- [ ] `ST_SimplifyPreserveTopology` reduces stored route polyline point count while preserving matching accuracy.
+- [ ] `EXPLAIN ANALYZE` confirms spatial index scan on `SEARCH_SQL` (< 50 ms on seeded test set).
+- [ ] Root ErrorBoundary + en/hi/mr i18n verified on all major screens.
 
 ---
 
-# PHASE 15 — Deployment and Distribution
+# PHASE 15 — CI/CD, Production Infrastructure & Pilot Rollout
+
+## Real-World Carpool Standard (How Leading Platforms Work)
+Real-world mobile apps with native map SDKs avoid wasting build quotas or losing ephemeral state:
+- **Continuous Integration Before Deploy**: TypeScript checks + server unit/integration tests run automatically on every commit/PR before production deploys trigger.
+- **Persistent Hot Cache in Production**: Ephemeral Node processes (Render free tier) cannot rely on in-memory caches during restarts/sleeps—live GPS and rate-limit state belong in Redis (`Upstash`).
+- **Native vs OTA Split**: Native SDK changes (`@maplibre/maplibre-react-native`) use milestone APK builds (or local Gradle release builds to save EAS build minutes), while JS/TS bugfixes ship via OTA (`expo-updates`).
+- **Minimum Version Gate**: Production API advertises `minClientVersion` so broken/outdated pilot APKs prompt cleanly to update.
 
 ## Goals
-Server on Render, DB on Neon, admin on Vercel/Netlify, EAS preview APK, EAS Update OTA,
-in-app update prompt, keep-alive cron, full README, demo script, pilot checklist.
+Configure GitHub Actions CI, deploy production **Server (Render + Upstash Redis)**, **Database (Neon)**, and **Admin Console (Vercel/Netlify)**, build the **Pilot Android APK** cleanly within free-tier quotas, wire **OTA update checks & force-update gate**, finalize project docs, and run a structured **20–30 commuter pilot**.
 
 ## Deployment Steps
-1. **Neon production**: Migrations + seed; schema snapshot at `docs/db-schema.sql`.
-2. **Render** (server): GitHub → Web Service free; build `npm install && npm run build`;
-   start `node dist/index.js`; all env vars set.
-   Keep-alive: cron-job.org pings `/api/v1/health` every 14 min.
-3. **Vercel/Netlify** (admin): GitHub → static build; `VITE_API_BASE_URL` = Render URL.
-4. **EAS Build** (`preview` profile): `eas build --profile preview --platform android` → APK URL
-   in `GET /api/v1/version`.
-5. **EAS Update**: `eas update --branch production --message "v1.0.0-pilot"`.
-   In-app: check `Updates.checkForUpdateAsync()` on foreground; non-blocking "Update available"
-   banner → reload. `GET /api/v1/version` has `minClientVersion`; if client < min → mandatory screen.
-6. **Docs**:
-   - README.md: prerequisites, 5-command setup, env table, test guide, EAS dev build guide,
-     Mermaid architecture diagram, legal disclaimer.
-   - docs/demo-script.md: 10-minute viva demo steps.
-   - docs/pilot-checklist.md: 20–30 person pilot test guide.
-   - docs/report-notes.md: project report section headings.
-7. **Git tag**: `v1.0.0-pilot`.
+1. **GitHub Actions CI (`.github/workflows/ci.yml`)**:
+   - Automated pipeline on push/PR: `tsc --noEmit` across `server`, `client`, `admin`, ESLint checks, and server test suite against test DB/health checks.
+2. **Production Data & Cache Setup**:
+   - **Neon Production**: Run all migrations (`001`–`009+`) + `seed` + store full schema snapshot at `docs/db-schema.sql`; keep only `main` branch active and configure a short (24h) Neon restore history window to stay well under the 500 MB free quota.
+   - **Upstash Redis (`upstash.com` free tier — 500K commands/mo, 256 MB)**: Provision `REDIS_URL` / `REDIS_TOKEN` so live GPS (`live_locations`, 2m TTL), geocoding cache (`EX 86400`), rate limits, and leaderboards stay off Postgres disk and persist across Render restarts/sleeps.
+3. **Server Deploy (Render)**:
+   - Connect GitHub repo (`server/` root); build `npm install && npm run build`; start `node dist/index.js`; rotate all secrets (`JWT_SECRET`, `SERVER_CHAT_SECRET`, `MAINTENANCE_CRON_SECRET`, `ORS_API_KEY`, admin credentials).
+   - External keep-alive monitor (`cron-job.org` or UptimeRobot free) pinging `GET /api/v1/health` every 14 minutes + daily `POST /api/v1/admin/maintenance/cleanup` trigger so stale tokens/caches/locations are pruned nightly.
+4. **Admin Deploy (Vercel / Netlify)**:
+   - Static Vite build from `admin/` with `VITE_API_BASE_URL` pointing to production Render URL and CORS whitelist locked to the deployed Admin domain.
+5. **Android Pilot Distribution & OTA Updates**:
+   - Build milestone Android APK via **EAS `preview` profile** (or local `npx expo prebuild --platform android` + Gradle release APK to preserve the 30 min/month EAS free quota).
+   - Configure **`expo-updates`** (`production` branch) + `/api/v1/version` (`latestVersion`, `minClientVersion`, `apkUrl`): show non-blocking *"Update available"* banner on soft updates and blocking *"Update Required"* screen if client `< minClientVersion`.
+6. **Observability & Error Tracking**:
+   - Integrate lightweight error reporting (e.g., Sentry free tier or structured Pino error log monitoring) on client & server.
+7. **Documentation & Pilot Package**:
+   - Update `README.md` (5-step setup, architecture Mermaid diagram, free-tier & legal notes).
+   - Write `docs/demo-script.md` (10-minute end-to-end live demo walkthrough).
+   - Write `docs/pilot-checklist.md` (20–30 student/commuter pilot on **Zeal College ↔ Katraj / Kothrud / Hinjewadi** corridors + safety verification checklist).
+   - Tag milestone release `v1.0.0-pilot`.
 
 ## Acceptance Checklist
-- [ ] `curl https://{render-url}/api/v1/health` → 200 from production.
-- [ ] Admin panel loads on Vercel/Netlify URL.
-- [ ] EAS APK installs on real Android device; all flows work on production URLs.
-- [ ] OTA update: `eas update` → "Update available" banner → reloads.
-- [ ] README setup works on a fresh machine.
-- [ ] `docs/demo-script.md` works end-to-end in < 10 minutes.
-- [ ] `v1.0.0-pilot` tag on GitHub.
+- [ ] GitHub Actions CI passes green on `main`.
+- [ ] Production `/api/v1/health` returns `200` with Neon PostGIS + Upstash Redis active (`redis: connected`).
+- [ ] Admin console loads on live Vercel/Netlify HTTPS URL and reads/writes production API cleanly.
+- [ ] Signed pilot APK installs on real Android hardware and passes full end-to-end trip + live GPS + Boarding OTP flow against production API.
+- [ ] OTA `eas update` triggers in-app update banner and reloads cleanly; version gate tested with bumped `minClientVersion`.
+- [ ] `docs/demo-script.md` and `docs/pilot-checklist.md` verified end-to-end; git tagged `v1.0.0-pilot`.
 
 ---
 
@@ -797,30 +854,32 @@ in-app update prompt, keep-alive cron, full README, demo script, pilot checklist
 ### Money Rule (enforced server-side on every request — non-negotiable)
 > The rider can NEVER charge more than the real calculated trip cost.
 > The app takes NO commission and NEVER handles money.
-> Enforce on every POST /bookings and PATCH /trips.
+> Passengers settle direct cost contributions with the rider in person/cash in the vehicle.
+> Enforce fare caps on every `POST /trips`, `PATCH /trips`, and `POST /bookings`.
 
 ### Free-Tier Limits
 | Service | Limit | Mitigation |
 |---|---|---|
-| ORS Directions | 2,000/day | Cache by rounded coords; never call at search time |
-| ORS Geocoding | 1,000/day | Landmarks table first; cache 24 h |
-| Neon DB | 500 MB, 10 GB transfer | Store geometry once; delete live locations post-trip |
-| Upstash Redis | 500K commands/month | Live locations + cache only; in-memory fallback |
-| EAS Build | 30 build-min/month | Build only for major milestones |
-| Render | Sleeps after 15 min | Keep-alive cron + ColdStartScreen UX |
-| Open-Meteo | Free, no key | Cache 1 h |
+| ORS Directions | 2,000/day | Cache by rounded coords in `route_cache`; OSRM fallback; zero routing calls at search time |
+| Geocoding (Photon / Nominatim / HeiGIT) | Shared / 1K ORS/day | Pune-first Photon + Nominatim live search, 24 h `geocoding_cache`, built-in Pune landmarks offline fallback |
+| Neon DB | 500 MB, 10 GB transfer | Store route geometry once; delete `live_locations` post-trip |
+| Upstash Redis | 500K commands/month | Live locations + hot caches only; in-memory fallback always works locally |
+| EAS Build | 30 build-min/month | Build APK only at major native milestones; use OTA for JS or local Gradle build |
+| Render | Sleeps after 15 min idle | External 14-min keep-alive ping + `ColdStartScreen` UX + Redis for state |
+| Open-Meteo | Free, no key | Cache forecast 1 h |
 
 ### Coding Conventions
 - TypeScript everywhere; no `any` except explicitly typed escape hatches.
 - Path aliases: `@/` for client root, `~/` for server `src/`.
-- All env vars via `src/config/app.ts` — never `process.env.X` directly in routes.
+- All env vars via `src/config/app.ts` / `constants/env.ts` — never `process.env.X` directly in route files.
 - SQL: always parameterised — no string concatenation.
 - Every route handler wrapped in try/catch → errorHandler.
 - No `console.log` in production code — use `pino` logger.
-- Git: one commit per phase with prefix `phase-N: ...`; no force-push on main.
+- Keep user-facing UI clean and brand-independent (never reference third-party rideshare brand names in app UI copy).
+- Git: clear feature/phase commit prefixes; no force-push on main.
 
 ---
 
-*RideColab Implementation Plan — v1.1*
-*Updated: 2026-10-15 | User-reviewed decisions applied.*
+*RideColab Implementation Plan — v2.0*
+*Updated: 2026-12-06 | Phases 11–15 upgraded to real-world carpool & commuter parity.*
 *This document is the source of truth. docs/project-brief.pdf is background only.*

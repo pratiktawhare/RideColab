@@ -6,6 +6,7 @@ import { getRoute, getRouteDirections } from '~/services/routing';
 import { calculateFareCap, checkWeeklyLimit, incrementWeeklyTrips, getSuggestedStopovers } from '~/services/trips';
 import { checkPostingSuspended } from '~/services/bookings';
 import { sendPushToUser } from '~/services/notifications';
+import { matchRideAlertsForTrip } from '~/services/rideAlerts';
 import { clearTripLocations } from '~/services/live';
 import { logger } from '~/utils/logger';
 
@@ -142,11 +143,12 @@ router.post('/', authenticate, async (req: Request, res: Response, next: NextFun
       await checkWeeklyLimit(riderId);
     } catch (err) {
       if ((err as Error).name === 'WEEKLY_LIMIT_EXCEEDED') {
+        const limitVal = (err as { limit?: number }).limit ?? 14;
         res.status(403).json({
           success: false,
           error: {
             code: 'WEEKLY_LIMIT_EXCEEDED',
-            message: 'You have reached the maximum number of trips for this week (14). Resets every Monday.',
+            message: `You have reached the maximum number of trips for this week (${limitVal}). Resets every Monday.`,
           },
         });
         return;
@@ -367,6 +369,16 @@ router.post('/', authenticate, async (req: Request, res: Response, next: NextFun
     });
 
     logger.info({ tripId, returnTripId, riderId, fare_per_seat: effectiveFarePerSeat, fare_cap: fareData.cap }, 'trip created');
+
+    // Phase 11: match waiting ride alerts asynchronously
+    void matchRideAlertsForTrip(tripId).catch((err) =>
+      logger.warn({ err, tripId }, 'ride alert matching failed for trip'),
+    );
+    if (returnTripId) {
+      void matchRideAlertsForTrip(returnTripId).catch((err) =>
+        logger.warn({ err, returnTripId }, 'ride alert matching failed for return trip'),
+      );
+    }
 
     const tripRes = await query(`SELECT * FROM trips WHERE id = $1`, [tripId]);
 
@@ -673,11 +685,6 @@ router.post('/:id/complete', authenticate, async (req: Request, res: Response, n
          WHERE trip_id = $1 AND status IN ('accepted', 'started')
          RETURNING id, passenger_id`,
         [tripId],
-      );
-
-      await client.query(
-        `UPDATE users SET weekly_trips_used = weekly_trips_used + 1 WHERE id = $1`,
-        [riderId],
       );
 
       return { updatedTrip: tRes.rows[0], completedBookings: bRes.rows };

@@ -7,14 +7,14 @@ import {
   TouchableOpacity, StatusBar,
 } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
-import { useRouter } from 'expo-router';
+import { useRouter, useFocusEffect } from 'expo-router';
 import { useThemeStore } from '@/store/themeStore';
 import { useAuthStore } from '@/store/authStore';
 import { useTripsStore } from '@/store/tripsStore';
 import { RiderPassengerToggle } from '@/components/RiderPassengerToggle';
 import { PlaceSearch } from '@/components/PlaceSearch';
 import { AppButton } from '@/components/AppButton';
-import { userApi, GeoResult } from '@/services/api';
+import { userApi, notificationsApi, GeoResult } from '@/services/api';
 import { RideMap, useCurrentPosition, type CameraRef } from '@/components/RideMap';
 import { env } from '@/constants/env';
 import * as ExpoLocation from 'expo-location';
@@ -58,8 +58,18 @@ export default function HomeScreen() {
   const [locationGranted, setLocationGranted] = useState(false);
   const [mapLoaded, setMapLoaded] = useState(false);
   const [fullMapLoaded, setFullMapLoaded] = useState(false);
+  const [unreadNotifications, setUnreadNotifications] = useState(0);
   const hasCenteredRef = useRef(false);
   const hasFullCenteredRef = useRef(false);
+
+  useFocusEffect(
+    useCallback(() => {
+      notificationsApi
+        .list(1)
+        .then((res) => setUnreadNotifications(res.unread_count))
+        .catch(() => {});
+    }, []),
+  );
 
   // Request location permission on mount
   useEffect(() => {
@@ -155,13 +165,30 @@ export default function HomeScreen() {
             <Text style={[styles.greeting, { color: c.textSecondary }]}>{greeting()}</Text>
             <Text style={[styles.userName, { color: c.text }]}>{user?.name?.split(' ')[0] ?? 'there'} 👋</Text>
           </View>
-          <TouchableOpacity
-            style={[styles.trustBadge, { backgroundColor: c.accentMuted }]}
-            // eslint-disable-next-line @typescript-eslint/no-explicit-any
-            onPress={() => router.push('/my-trips' as any)}
-          >
-            <Text style={[styles.trustText, { color: c.accent }]}>⭐ {user?.trust_score ?? 50}</Text>
-          </TouchableOpacity>
+          <View style={styles.headerRight}>
+            <TouchableOpacity
+              style={[styles.bellBtn, { backgroundColor: c.surface, borderColor: c.border }]}
+              // eslint-disable-next-line @typescript-eslint/no-explicit-any
+              onPress={() => router.push('/notifications' as any)}
+              accessibilityLabel="Notifications inbox"
+            >
+              <Text style={styles.bellIcon}>🔔</Text>
+              {unreadNotifications > 0 && (
+                <View style={styles.unreadDot}>
+                  <Text style={styles.unreadDotText}>
+                    {unreadNotifications > 9 ? '9+' : unreadNotifications}
+                  </Text>
+                </View>
+              )}
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={[styles.trustBadge, { backgroundColor: c.accentMuted }]}
+              // eslint-disable-next-line @typescript-eslint/no-explicit-any
+              onPress={() => router.push('/my-trips' as any)}
+            >
+              <Text style={[styles.trustText, { color: c.accent }]}>⭐ {user?.trust_score ?? 50}</Text>
+            </TouchableOpacity>
+          </View>
         </View>
 
         <RiderPassengerToggle value={mode} onChange={handleModeChange} />
@@ -347,6 +374,30 @@ const styles = StyleSheet.create({
   userName: { fontSize: 22, fontWeight: '700' },
   trustBadge: { borderRadius: 20, paddingHorizontal: 12, paddingVertical: 6 },
   trustText: { fontSize: 13, fontWeight: '700' },
+  headerRight: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  bellBtn: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    position: 'relative',
+  },
+  bellIcon: { fontSize: 16 },
+  unreadDot: {
+    position: 'absolute',
+    top: -4,
+    right: -4,
+    minWidth: 18,
+    height: 18,
+    borderRadius: 9,
+    backgroundColor: '#EF4444',
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 4,
+  },
+  unreadDotText: { color: '#fff', fontSize: 10, fontWeight: '800' },
 
   // Mini map container (overflow: hidden to clip map)
   mapContainer: { height: 210, borderRadius: 20, overflow: 'hidden', marginBottom: 4 },

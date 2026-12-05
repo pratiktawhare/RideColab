@@ -40,13 +40,11 @@ BlaBlaCar enforces a multi-tier identity verification ladder:
 In urban India, the gold standard for daily carpooling trust is **Institutional & Corporate Email Verification**:
 1. **Mobile OTP (Primary Identity Anchor)**:
    - SIM cards in India are tied to government KYC; a verified phone number anchors the user to a legitimate identity.
-2. **College / Corporate Domain Verification**:
-   - Commuters enter their official institutional email (e.g., `student@zeal.edu.in`, `rahul@coep.ac.in`, `priya@tcs.com`).
-   - A 6-digit verification code is delivered to that institutional inbox.
-   - Grants a **"Verified Student — Zeal College"** or **"Verified Corporate — Infosys"** badge.
-   - Users can filter searches to travel exclusively with verified students or colleagues.
+2. **College / Local Campus Context (No Official Domain Required)**:
+   - Most local colleges and student groups do not issue `@*.edu.in` / `@*.ac.in` institutional emails, and students sign up with personal Gmail addresses.
+   - Instead of domain-gated email checks, campus trust is achieved via **Open Community Membership + Optional Peer Classmate Vouching** (Phase 11), paired with personal **Mobile OTP + Gmail OTP** for account authenticity.
 3. **Driving License (DL) & RC Declaration**:
-   - Vehicle owners declare or upload their DL and vehicle registration details before publishing rides.
+   - Vehicle owners declare valid DL and vehicle insurance before publishing rides (`POST /users/me/declarations` — already live).
 
 ---
 
@@ -57,8 +55,8 @@ Under India's **Digital Personal Data Protection Act 2023**, RideColab must foll
 ### A. What Personal Data To Store
 - **Full Legal Name**: Stored in DB; only first name and initial shown publicly.
 - **Mobile Number**: Stored in DB; strictly masked until a ride booking is confirmed.
-- **Personal Email**: Kept completely private from other users.
-- **College / Work Email**: Kept private; only the institution name (e.g., "Zeal College") is displayed as a public badge.
+- **Personal Email**: Kept completely private from other users. Verified via free Gmail SMTP (no custom domain needed).
+- **Campus / Community Tag**: Optional community membership + peer vouch badge (`"Zeal College · Peer Verified"`), with zero institutional email domain required.
 - **Gender**: Stored to support Women-Only trip filtering.
 - **Emergency Contacts**: Up to 3 contacts (name, relationship, phone) for SOS dispatch.
 
@@ -67,7 +65,7 @@ Under India's **Digital Personal Data Protection Act 2023**, RideColab must foll
 | Data Field | Search Cards / Public | Confirmed Co-Travelers | System Admin Only |
 |---|---|---|---|
 | **First Name + Initial** | Visible | Visible | Visible |
-| **Trust Score & Badges** | Visible ("Phone ✓", "Zeal College ✓") | Visible | Visible |
+| **Trust Score & Badges** | Visible ("Phone ✓", "Zeal College · Peer Vouch ✓") | Visible | Visible |
 | **Phone Number** | ❌ **Hidden** | ✅ **Revealed only AFTER booking is accepted** | Visible |
 | **Email Address** | ❌ **Hidden** | ❌ **Hidden** | Visible |
 | **Emergency Contacts** | ❌ **Hidden** | ❌ **Hidden** | Triggered only on SOS |
@@ -88,19 +86,23 @@ Commercial Indian SMS gateways (Twilio, Gupshup, Fast2SMS) require DLT enterpris
   3. RideColab server receives the verified Firebase token and marks `is_phone_verified = true`.
   4. *Development/Testing Mode*: Configured with fixed test numbers (e.g., `+91 99999 99999` with OTP `123456`) to consume zero quota during automated or local testing.
 
-### 2. Email OTP Verification
-- **Service**: Nodemailer with Gmail SMTP / Resend free tier (100–300 free emails/day).
-- **Workflow**:
-  1. On registration, a 6-digit random OTP is hashed and stored in `otp_verifications` with a 10-minute expiry.
-  2. User inputs the OTP in the app before accessing the full platform.
+### 2. Personal Email Verification (Render Free Tier Compatible — Zero SMTP & Zero Custom Domain)
+> ⚠️ **Render Free Tier Constraint**: Render blocks outbound SMTP ports (`25`, `465`, `587`) on free web services, so traditional Nodemailer SMTP (`smtp.gmail.com`) times out (`ETIMEDOUT`). Use one of these 100% free HTTPS/Firebase options instead:
 
-### 3. College / Campus Verification Badge
-- Target: Pune educational institutions (Zeal Education Society, COEP, MIT-WPU, Pune University).
-- **Workflow**:
-  1. User navigates to Profile $\rightarrow$ "Verify College".
-  2. Enters their `@*.edu.in` or `@*.ac.in` college email.
-  3. Receives a verification code in their college inbox.
-  4. On verification, profile earns the **"🎓 Verified Student — [College Name]"** trust badge.
+- **Option A — Firebase Auth Email Verification (`sendEmailVerification`) *(Recommended)***:
+  - **Free Quota**: **1,000 verification emails/day** free on Firebase Spark tier (note: avoid passwordless `sendSignInLinkToEmail` which is capped at 5/day on Spark; use `sendEmailVerification()` + optional Google Sign-In instead).
+  - **Zero Domain Needed**: Dispatches directly from Google/Firebase servers using the default `noreply@<project>.firebaseapp.com` sender — never opens SMTP ports from Render.
+  - **Workflow**:
+    1. Client calls `sendEmailVerification()` on the Firebase user session (or signs in with Google OAuth, which is pre-verified).
+    2. User taps the verification link in Gmail → RideColab server verifies the Firebase ID token (`email_verified === true`) and sets `is_email_verified = true`.
+- **Option B — Brevo / Gmail HTTP API over HTTPS (Port 443, if 6-digit numeric OTP in-app is desired)**:
+  - **Service**: Brevo HTTPS REST API (**300 emails/day free** with a single verified `@gmail.com` sender, no custom domain DNS required) or official Google Gmail API over HTTPS OAuth2.
+  - **Workflow**: Render sends OTP via `fetch()` over Port `443` HTTPS, hashes the 6-digit OTP into `otp_verifications` with 10-min expiry.
+
+### 3. Campus / Community Trust Badge (Open Join + Optional Peer Vouching)
+- Because neither RideColab nor local colleges have institutional domains:
+  1. Any student can join a college/local community in 1 tap (or invite code) in **Phase 11**.
+  2. Fellow members who know the user can optionally tap **"Vouch Classmate"** to award a **`Peer Verified`** trust badge without restricting new users.
 
 ---
 
@@ -108,22 +110,19 @@ Commercial Indian SMS gateways (Twilio, Gupshup, Fast2SMS) require DLT enterpris
 
 ```sql
 -- 1. Extend users table with verification state
-ALTER TABLE users 
+ALTER TABLE users
 ADD COLUMN IF NOT EXISTS phone VARCHAR(15) UNIQUE,
 ADD COLUMN IF NOT EXISTS is_phone_verified BOOLEAN NOT NULL DEFAULT FALSE,
 ADD COLUMN IF NOT EXISTS phone_verified_at TIMESTAMPTZ,
 ADD COLUMN IF NOT EXISTS is_email_verified BOOLEAN NOT NULL DEFAULT FALSE,
-ADD COLUMN IF NOT EXISTS email_verified_at TIMESTAMPTZ,
-ADD COLUMN IF NOT EXISTS college_email TEXT,
-ADD COLUMN IF NOT EXISTS is_college_verified BOOLEAN NOT NULL DEFAULT FALSE,
-ADD COLUMN IF NOT EXISTS college_name TEXT;
+ADD COLUMN IF NOT EXISTS email_verified_at TIMESTAMPTZ;
 
--- 2. OTP Verification table for email & institutional verification
+-- 2. OTP Verification table for phone & personal email verification
 CREATE TABLE IF NOT EXISTS otp_verifications (
   id          UUID        PRIMARY KEY DEFAULT gen_random_uuid(),
   identifier  TEXT        NOT NULL, -- phone number or email address
   otp_hash    TEXT        NOT NULL,
-  type        VARCHAR(20) NOT NULL, -- 'phone', 'email', 'college_email'
+  type        VARCHAR(20) NOT NULL, -- 'phone', 'email'
   expires_at  TIMESTAMPTZ NOT NULL,
   attempts    INT         NOT NULL DEFAULT 0,
   created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
@@ -134,17 +133,22 @@ CREATE INDEX IF NOT EXISTS idx_otp_identifier_type ON otp_verifications(identifi
 
 ---
 
-## 6. Rollout Phasing (When Ready To Execute)
+## 6. Recommended Execution Timing & Rollout Strategy
 
+### Can You Execute This After Phase 15?
+**Yes — and for a student/capstone timeline, executing it right BEFORE opening to unknown public users (either late Phase 14/pre-pilot OR right after Phase 15 as `v1.1`) is ideal:**
+- **Why wait until Phase 12–15 or post-Phase 15?**
+  1. **Faster Demo & Feature Testing (Phases 11–14)**: Creating test accounts during viva demos, UI testing, and automated Supertest suites stays instant without triggering SMS/email OTP throttles.
+  2. **Clean Separation of Concerns**: Wait until Phase 11 (Communities), Phase 12 (Schedules/Rain), and Phase 15 (Production Deploy) are live so you configure Firebase Phone & Email Verification (or Brevo HTTPS API) once against the production Render server.
+  3. **When It Becomes Essential**: As soon as you move beyond trusted friends (e.g., sharing the Phase 15 APK publicly across campus WhatsApp groups to 30+ strangers), enabling Phone + Email verification prevents fake/burner accounts and gives riders/passengers a verified masked contact number after booking acceptance.
+
+### Rollout Checklist (When Ready To Execute)
 1. **Step 1 — Database Migration**:
-   - Add verification columns to `users` table and create `otp_verifications` table.
+   - Add phone & verification columns to `users` + create `otp_verifications` table + `app_config` toggles (`auth.require_phone_otp`, `auth.require_email_otp` default `false` during staging, `true` for public launch).
 2. **Step 2 — Backend Auth Endpoints**:
-   - `POST /api/v1/auth/phone/send-otp` & `POST /api/v1/auth/phone/verify-otp`.
-   - `POST /api/v1/auth/email/send-otp` & `POST /api/v1/auth/email/verify-otp`.
-   - `POST /api/v1/users/verify-college`.
+   - `POST /api/v1/auth/phone/verify` (accepts Firebase Phone Auth ID token or test number bypass in dev/test).
+   - `POST /api/v1/auth/email/verify` (accepts Firebase `email_verified` ID token, or `send-otp`/`verify-otp` via Brevo HTTPS Port 443 API).
 3. **Step 3 — Client Auth & Profile UI**:
-   - Update `register.tsx` to include phone number input and OTP verification step.
-   - Add verification checklist cards in `user-profile.tsx` showing badges for Phone, Email, and College.
-   - Update driver & passenger cards to display trust badges.
+   - Add optional/verified phone input in `register.tsx` and verification status cards (`Phone ✓`, `Email ✓`, `Community Peer Vouch ✓`) in `account.tsx` / `user-profile.tsx`.
 4. **Step 4 — Co-Traveler Phone Masking**:
-   - Expose rider/passenger phone numbers only inside `booking-detail.tsx` and `live-ride.tsx` once a booking reaches `accepted` or `started` status.
+   - Expose rider/passenger phone numbers only inside `booking-detail.tsx` and `live-ride.tsx` once a booking reaches `accepted` or `started` status (never on search cards).

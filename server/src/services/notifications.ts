@@ -81,3 +81,26 @@ export async function registerPushToken(userId: string, pushToken: string): Prom
   );
 }
 
+/**
+ * Persist an in-app notification row in `user_notifications` AND fire push notification.
+ */
+export async function createInAppNotification(
+  userId: string,
+  type: string,
+  title: string,
+  body: string,
+  data?: Record<string, unknown>,
+): Promise<void> {
+  try {
+    await query(
+      `INSERT INTO user_notifications (user_id, type, title, body, data)
+       VALUES ($1, $2, $3, $4, $5)`,
+      [userId, type, title, body, data ? JSON.stringify(data) : null],
+    );
+  } catch (err) {
+    logger.warn({ err, userId, type }, 'Failed to insert user_notification row');
+  }
+
+  sendPushToUser(userId, title, body, data).catch(() => {});
+}
+

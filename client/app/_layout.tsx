@@ -114,6 +114,7 @@ export default function RootLayout() {
           <Stack.Screen name="ride-detail" options={{ animation: 'slide_from_right' }} />
           <Stack.Screen name="trip-detail" options={{ animation: 'slide_from_right' }} />
           <Stack.Screen name="booking-detail" options={{ animation: 'slide_from_right' }} />
+          <Stack.Screen name="notifications" options={{ animation: 'slide_from_right' }} />
           <Stack.Screen name="live-ride" options={{ animation: 'slide_from_bottom', gestureEnabled: false }} />
         </Stack>
       </QueryClientProvider>

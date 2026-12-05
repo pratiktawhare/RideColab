@@ -19,7 +19,7 @@
 | 8 | Booking Flow | ✅ Complete | `phase-8` | Pending | 2026-11-02 |
 | 9 | Live Ride and Safety | ✅ Complete | `phase-9` | Pending | 2026-11-03 |
 | 10 | Payments, Ratings and Trust | ✅ Complete | `phase-10` | Pending | 2026-11-16 |
-| 11 | Communities and Admin Panel | ⏳ Not started | — | — | — |
+| 11 | Communities, Ride Alerts & Admin Console | ✅ Complete | `phase-11` | Pending | 2026-12-06 |
 | 12 | Creative Features Pack | ⏳ Not started | — | — | — |
 | 13 | Data Science | ⏳ Not started | — | — | — |
 | 14 | Hardening and Polish | ⏳ Not started | — | — | — |
@@ -644,7 +644,43 @@ Time:        49.075 s
 ---
 
 ### Phase 11 Report
-**Status**: ⏳ Not started
+**Status**: ✅ Complete — 2026-12-06
+
+#### What Was Built:
+- **Database Migration (`server/src/db/migrations/009_communities_alerts_admin.sql`)**:
+  - Extended `communities` with `status` (`pending`/`approved`/`rejected`), `category`, `city`; extended `community_members` with `is_verified_member`, `vouched_by`, `vouched_at`; extended `reports` with `resolution_note`, `resolved_by`, `resolved_at`.
+  - Added `community_posts`, `community_rides_needed`, `ride_alerts` (with PostGIS GiST indexes), and `user_notifications`.
+  - Seeded open Pune communities (`Hinjewadi IT Commuters` · `HINJEW`, `Kothrud & MIT Campus` · `KOTHRD`).
+- **Open Communities, Ride Alerts & Notifications (`server/`)**:
+  - `communities.ts` & `routes/communities.ts`: 1-tap open community join without domain-email or approval gates (`POST /communities/:id/join`), invite code shortcut (`POST /communities/join-by-code`), leave community (`DELETE /communities/:id/leave`), new community request (`POST /communities/request`), peer vouching (`POST /communities/:id/vouch`), group Feed & Pinned posts, structured Rides-Needed board, and 1-hour cached anti-gaming Leaderboard.
+  - `rideAlerts.ts` & `routes/rideAlerts.ts`: PostGIS corridor + sub-route tail Ride Alerts triggered automatically on `POST /trips` (`matchRideAlertsForTrip`).
+  - `services/notifications.ts` & `routes/notifications.ts`: Multi-row `user_notifications` inbox (`GET /notifications`, `PATCH /notifications/:id/read`, `POST /notifications/read-all`) backed by Expo push dispatch.
+  - `routes/admin.ts`: Admin-only operations API (`GET /admin/stats` KPIs + 7-day volume + telemetry, `GET/PATCH /admin/users`, `GET/POST /admin/communities`, `approve`, `rotate-code`, `GET/PATCH /admin/reports`, `GET/PATCH /admin/sos-log`, `GET/PATCH /admin/config`, `GET /admin/audit-log`).
+- **Mobile App (`client/`)**:
+  - `client/services/api.ts`: Added `communitiesApi`, `rideAlertsApi`, `notificationsApi` with typed DTOs.
+  - `client/app/(tabs)/community.tsx`: Full Commuter Circles hub (Browse & 1-tap Join, Invite Code & Request modals, Feed, Rides-Needed board with 1-tap `"Offer Ride"` route prefill to `/post-trip`, 1h Leaderboard, Members with Peer Vouching).
+  - `client/app/notifications.tsx` & `client/app/(tabs)/index.tsx`: Header bell icon with unread count badge and live Notification Inbox screen.
+  - `client/app/search-rides.tsx` & `client/app/post-trip.tsx`: Horizontal Community filter pills, `"Create Ride Alert"` button & active alert management on search, and optional community sharing on trip publishing.
+- **Admin Operations Console (`admin/`)**:
+  - Built full React + Vite + TypeScript admin portal (`src/App.tsx`, `src/api.ts`, `src/components/DashboardPanel.tsx`, `src/components/OperationsPanels.tsx`) featuring KPI cards, 7-day bar chart, Neon DB & cache telemetry, live SOS triage queue, safety reports moderation + suspend shortcut, communities approval/code manager, user search/suspend/streak reset, and inline `fuel_prices` + `app_config` editors.
+
+#### Test Results:
+```
+PASS tests/phase11.test.ts (47.649 s)
+  Phase 11 — Open Communities & Social Board
+    ✓ GET /communities lists approved Pune communities
+    ✓ POST /communities/:id/join allows 1-tap open membership without approval or domain email
+    ✓ POST /communities/join-by-code joins via invite code shortcut
+    ✓ POST /communities/:id/vouch verifies a classmate peer
+    ✓ POST /communities/request creates pending community -> admin approves -> creator notified
+  Phase 11 — Ride Alerts & Notification Inbox
+    ✓ POST /ride-alerts creates alert and new matching POST /trips delivers inbox notification
+  Phase 11 — Admin Operations Console API
+    ✓ Rejects non-admin users with 403 AUTH_FORBIDDEN
+    ✓ GET /admin/stats returns KPIs, 7-day daily trips, and DB telemetry
+    ✓ Admin can triage SOS, resolve reports, suspend/reactivate users, and update config
+Tests: 9 passed, 9 total
+```
 
 ---
 

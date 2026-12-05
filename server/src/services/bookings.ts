@@ -630,14 +630,6 @@ export async function completeRide(bookingId: string, riderId: string): Promise<
     [trip_id],
   );
 
-  // Increment rider's completed trips count for trust score
-  await query(
-    `UPDATE users SET weekly_trips_used = weekly_trips_used + 1 WHERE id = (
-       SELECT rider_id FROM trips WHERE id = $1
-     )`,
-    [trip_id],
-  );
-
   // DPDP compliance: clear live location data after trip completion
   clearTripLocations(trip_id).catch((err) =>
     logger.error({ err, trip_id }, 'Failed to clear live locations after ride complete'),

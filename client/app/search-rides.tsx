@@ -5,15 +5,23 @@
 import React, { useState, useCallback, useEffect } from 'react';
 import {
   View, Text, ScrollView, StyleSheet,
-  TouchableOpacity, Switch, ActivityIndicator,
+  TouchableOpacity, Switch, ActivityIndicator, Alert,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { useRouter } from 'expo-router';
+import { useRouter, useLocalSearchParams } from 'expo-router';
 import { useThemeStore } from '@/store/themeStore';
 import { useTripsStore } from '@/store/tripsStore';
 import { PlaceSearch } from '@/components/PlaceSearch';
 import { AppButton } from '@/components/AppButton';
-import { searchApi, GeoResult, MatchResult } from '@/services/api';
+import {
+  searchApi,
+  communitiesApi,
+  rideAlertsApi,
+  GeoResult,
+  MatchResult,
+  Community,
+  RideAlert,
+} from '@/services/api';
 
 // ── Match result card ─────────────────────────────────────────────────────────
 function RideMatchCard({
@@ -168,6 +176,7 @@ function RideMatchCard({
 // ── Main screen ───────────────────────────────────────────────────────────────
 export default function SearchRidesScreen() {
   const router = useRouter();
+  const params = useLocalSearchParams<{ communityId?: string }>();
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const { theme } = useThemeStore() as any;
   const c = theme.colors as Record<string, string>;
@@ -181,10 +190,25 @@ export default function SearchRidesScreen() {
   const [instantOnly, setInstantOnly] = useState<boolean>(false);
   const [radiusM, setRadiusM] = useState<number>(1500); // 1.5km default
   const [windowMins, setWindowMins] = useState<number>(90); // ±90 mins default
+  const [joinedCommunities, setJoinedCommunities] = useState<Community[]>([]);
+  const [selectedCommunityId, setSelectedCommunityId] = useState<string | null>(params.communityId ?? null);
+  const [myAlerts, setMyAlerts] = useState<RideAlert[]>([]);
+  const [alertCreating, setAlertCreating] = useState(false);
 
   const [results, setResults] = useState<MatchResult[] | null>(null);
   const [loading, setLoading] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    communitiesApi
+      .list()
+      .then((list) => setJoinedCommunities(list.filter((cm) => cm.is_member && cm.status === 'approved')))
+      .catch(() => {});
+    rideAlertsApi
+      .list()
+      .then(setMyAlerts)
+      .catch(() => {});
+  }, []);
 
   const canSearch = Boolean(pickup && dropoff);
 
@@ -210,6 +234,7 @@ export default function SearchRidesScreen() {
         window_mins:    windowMins,
         women_only:     womenOnly,
         instant_only:   instantOnly,
+        community_id:   selectedCommunityId,
       });
       setResults(data);
     } catch (e) {
@@ -217,7 +242,46 @@ export default function SearchRidesScreen() {
     } finally {
       setLoading(false);
     }
-  }, [pickup, dropoff, seats, radiusM, windowMins, womenOnly, instantOnly]);
+  }, [pickup, dropoff, seats, radiusM, windowMins, womenOnly, instantOnly, selectedCommunityId]);
+
+  const handleCreateAlert = async () => {
+    if (!pickup || !dropoff) return;
+    setAlertCreating(true);
+    try {
+      const now = Date.now();
+      const created = await rideAlertsApi.create({
+        community_id: selectedCommunityId,
+        origin_label: pickup.label,
+        origin_lat: pickup.lat,
+        origin_lng: pickup.lng,
+        dest_label: dropoff.label,
+        dest_lat: dropoff.lat,
+        dest_lng: dropoff.lng,
+        depart_from: new Date(now).toISOString(),
+        depart_to: new Date(now + 24 * 3600_000).toISOString(),
+        radius_m: radiusM,
+        seats_needed: seats,
+      });
+      setMyAlerts((prev) => [created, ...prev]);
+      Alert.alert(
+        'Ride Alert Saved! 🔔',
+        `We will notify your inbox as soon as a driver publishes a match from ${pickup.label} to ${dropoff.label}.`,
+      );
+    } catch (e) {
+      Alert.alert('Could not create alert', e instanceof Error ? e.message : 'Try again');
+    } finally {
+      setAlertCreating(false);
+    }
+  };
+
+  const handleDeleteAlert = async (alertId: string) => {
+    try {
+      await rideAlertsApi.remove(alertId);
+      setMyAlerts((prev) => prev.filter((a) => a.id !== alertId));
+    } catch {
+      // ignore
+    }
+  };
 
   useEffect(() => {
     if (storeSearch.origin && storeSearch.destination) {
@@ -341,6 +405,46 @@ export default function SearchRidesScreen() {
             </View>
           </View>
 
+          {/* Community Filter Pills */}
+          {joinedCommunities.length > 0 && (
+            <View style={{ marginTop: 6 }}>
+              <Text style={[styles.filterSubLabel, { color: c.textSecondary }]}>Community Circle:</Text>
+              <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }}>
+                <TouchableOpacity
+                  style={[
+                    styles.filterChip,
+                    {
+                      backgroundColor: selectedCommunityId === null ? c.accent : c.inputBg,
+                      borderColor: selectedCommunityId === null ? c.accent : c.border,
+                    },
+                  ]}
+                  onPress={() => setSelectedCommunityId(null)}
+                >
+                  <Text style={[styles.filterChipText, { color: selectedCommunityId === null ? '#fff' : c.textSecondary }]}>
+                    🌐 All Rides
+                  </Text>
+                </TouchableOpacity>
+                {joinedCommunities.map((cm) => (
+                  <TouchableOpacity
+                    key={cm.id}
+                    style={[
+                      styles.filterChip,
+                      {
+                        backgroundColor: selectedCommunityId === cm.id ? c.accent : c.inputBg,
+                        borderColor: selectedCommunityId === cm.id ? c.accent : c.border,
+                      },
+                    ]}
+                    onPress={() => setSelectedCommunityId(cm.id)}
+                  >
+                    <Text style={[styles.filterChipText, { color: selectedCommunityId === cm.id ? '#fff' : c.textSecondary }]}>
+                      🎓 {cm.name}
+                    </Text>
+                  </TouchableOpacity>
+                ))}
+              </ScrollView>
+            </View>
+          )}
+
           {/* Women-only & Instant book filters */}
           <View style={styles.switchRow}>
             <Text style={[styles.switchLabel, { color: c.text }]}>⚡ Instant Book only</Text>
@@ -399,9 +503,29 @@ export default function SearchRidesScreen() {
                 <Text style={{ fontSize: 40 }}>🔍</Text>
                 <Text style={[styles.emptyText, { color: c.textSecondary }]}>
                   No open rides match your corridor right now.{'\n'}
-                  Try selecting a 3.0km corridor or expanding the departure window.
+                  Create a Ride Alert to get notified automatically when a driver posts this route!
                 </Text>
+                {canSearch && (
+                  <AppButton
+                    label={alertCreating ? 'Saving Alert…' : '🔔 Create Ride Alert'}
+                    onPress={() => void handleCreateAlert()}
+                    loading={alertCreating}
+                    style={{ marginTop: 6, width: '100%' }}
+                  />
+                )}
               </View>
+            )}
+
+            {results.length > 0 && canSearch && (
+              <TouchableOpacity
+                style={[styles.alertInlineBtn, { backgroundColor: c.accentMuted, borderColor: c.accent }]}
+                onPress={() => void handleCreateAlert()}
+                disabled={alertCreating}
+              >
+                <Text style={[styles.alertInlineText, { color: c.accent }]}>
+                  🔔 Also alert me for future rides on this route
+                </Text>
+              </TouchableOpacity>
             )}
 
             {results.map((match) => (
@@ -413,6 +537,28 @@ export default function SearchRidesScreen() {
               />
             ))}
           </>
+        )}
+
+        {/* Active Ride Alerts list */}
+        {myAlerts.length > 0 && (
+          <View style={[styles.formCard, { backgroundColor: c.surface, borderColor: c.border, marginTop: 4 }]}>
+            <Text style={[styles.seatsLabel, { color: c.text }]}>🔔 Your Active Ride Alerts ({myAlerts.length})</Text>
+            {myAlerts.map((al) => (
+              <View key={al.id} style={[styles.alertItemRow, { borderColor: c.border }]}>
+                <View style={{ flex: 1 }}>
+                  <Text style={[styles.routeLabel, { color: c.text }]} numberOfLines={1}>
+                    {al.origin_label} → {al.dest_label}
+                  </Text>
+                  <Text style={[styles.fareSub, { color: c.textSecondary }]}>
+                    {al.seats_needed} seat(s) · {(al.radius_m / 1000).toFixed(1)} km corridor
+                  </Text>
+                </View>
+                <TouchableOpacity onPress={() => void handleDeleteAlert(al.id)} style={{ paddingHorizontal: 8, paddingVertical: 4 }}>
+                  <Text style={{ color: '#EF4444', fontWeight: '700', fontSize: 12 }}>Remove</Text>
+                </TouchableOpacity>
+              </View>
+            ))}
+          </View>
         )}
       </ScrollView>
     </SafeAreaView>
@@ -553,4 +699,19 @@ const styles = StyleSheet.create({
   whyRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   whyLabel: { fontSize: 11, fontWeight: '600' },
   whyChips: { fontSize: 11, flex: 1 },
+  alertInlineBtn: {
+    borderWidth: 1,
+    borderRadius: 12,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    alignItems: 'center',
+  },
+  alertInlineText: { fontSize: 13, fontWeight: '700' },
+  alertItemRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingVertical: 8,
+    borderTopWidth: 1,
+  },
 });

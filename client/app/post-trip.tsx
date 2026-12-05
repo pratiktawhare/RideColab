@@ -10,12 +10,21 @@ import {
   TouchableOpacity, Switch, Alert, KeyboardAvoidingView, Platform,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { useRouter } from 'expo-router';
+import { useRouter, useLocalSearchParams } from 'expo-router';
 import { useThemeStore } from '@/store/themeStore';
 import { useTripsStore } from '@/store/tripsStore';
 import { AppButton } from '@/components/AppButton';
 import { PlaceSearch } from '@/components/PlaceSearch';
-import { tripsApi, fareApi, GeoResult, FareEstimate, Stopover, TripPreferences } from '@/services/api';
+import {
+  tripsApi,
+  fareApi,
+  communitiesApi,
+  GeoResult,
+  FareEstimate,
+  Stopover,
+  TripPreferences,
+  Community,
+} from '@/services/api';
 import type { CreateTripPayload } from '@/services/api';
 
 interface VehicleOption {
@@ -27,6 +36,15 @@ interface VehicleOption {
 
 export default function PostTripScreen() {
   const router = useRouter();
+  const params = useLocalSearchParams<{
+    originLabel?: string;
+    originLat?: string;
+    originLng?: string;
+    destLabel?: string;
+    destLat?: string;
+    destLng?: string;
+    communityId?: string;
+  }>();
   const { theme } = useThemeStore();
   const {
     prependTrip,
@@ -36,13 +54,43 @@ export default function PostTripScreen() {
   } = useTripsStore();
   const c = theme.colors;
 
-  const [origin, setOrigin] = useState<GeoResult | null>(storeSearch.origin);
-  const [destination, setDestination] = useState<GeoResult | null>(storeSearch.destination);
+  const [origin, setOrigin] = useState<GeoResult | null>(() => {
+    if (params.originLabel && params.originLat && params.originLng) {
+      return {
+        label: params.originLabel,
+        lat: parseFloat(params.originLat),
+        lng: parseFloat(params.originLng),
+        source: 'landmark',
+      };
+    }
+    return storeSearch.origin;
+  });
+  const [destination, setDestination] = useState<GeoResult | null>(() => {
+    if (params.destLabel && params.destLat && params.destLng) {
+      return {
+        label: params.destLabel,
+        lat: parseFloat(params.destLat),
+        lng: parseFloat(params.destLng),
+        source: 'landmark',
+      };
+    }
+    return storeSearch.destination;
+  });
+
+  const [joinedCommunities, setJoinedCommunities] = useState<Community[]>([]);
+  const [selectedCommunityId, setSelectedCommunityId] = useState<string | null>(params.communityId ?? null);
 
   useEffect(() => {
-    if (storeSearch.origin) setOrigin(storeSearch.origin);
-    if (storeSearch.destination) setDestination(storeSearch.destination);
-  }, [storeSearch.origin, storeSearch.destination]);
+    if (!params.originLabel && storeSearch.origin) setOrigin(storeSearch.origin);
+    if (!params.destLabel && storeSearch.destination) setDestination(storeSearch.destination);
+  }, [storeSearch.origin, storeSearch.destination, params.originLabel, params.destLabel]);
+
+  useEffect(() => {
+    communitiesApi
+      .list()
+      .then((list) => setJoinedCommunities(list.filter((cm) => cm.is_member && cm.status === 'approved')))
+      .catch(() => {});
+  }, []);
 
   const handleOriginSelect = (r: GeoResult) => {
     setOrigin(r);
@@ -341,6 +389,7 @@ export default function PostTripScreen() {
         fare_per_seat: pricePerSeat,
         fare_set: Math.round(pricePerSeat * seats * 100) / 100,
         vehicle_id: vehicleId,
+        community_id: selectedCommunityId ?? undefined,
         is_recurring: isRecurring,
         rrule: isRecurring ? 'FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR' : undefined,
         is_women_only: isWomenOnly,
@@ -929,6 +978,45 @@ export default function PostTripScreen() {
                 thumbColor="#fff"
               />
             </View>
+
+            {joinedCommunities.length > 0 && (
+              <View style={{ paddingTop: 10, borderTopWidth: 1, borderTopColor: c.border, gap: 6 }}>
+                <Text style={[styles.toggleLabel, { color: c.text }]}>🏘️ Share with Community (optional)</Text>
+                <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }}>
+                  <TouchableOpacity
+                    style={[
+                      styles.prefChip,
+                      {
+                        backgroundColor: selectedCommunityId === null ? c.accent : c.inputBg,
+                        borderColor: selectedCommunityId === null ? c.accent : c.border,
+                      },
+                    ]}
+                    onPress={() => setSelectedCommunityId(null)}
+                  >
+                    <Text style={{ color: selectedCommunityId === null ? '#fff' : c.textSecondary, fontSize: 12, fontWeight: '600' }}>
+                      🌐 Public
+                    </Text>
+                  </TouchableOpacity>
+                  {joinedCommunities.map((cm) => (
+                    <TouchableOpacity
+                      key={cm.id}
+                      style={[
+                        styles.prefChip,
+                        {
+                          backgroundColor: selectedCommunityId === cm.id ? c.accent : c.inputBg,
+                          borderColor: selectedCommunityId === cm.id ? c.accent : c.border,
+                        },
+                      ]}
+                      onPress={() => setSelectedCommunityId(cm.id)}
+                    >
+                      <Text style={{ color: selectedCommunityId === cm.id ? '#fff' : c.textSecondary, fontSize: 12, fontWeight: '600' }}>
+                        🎓 {cm.name}
+                      </Text>
+                    </TouchableOpacity>
+                  ))}
+                </ScrollView>
+              </View>
+            )}
 
             <TextInput
               style={[styles.notesInput, { color: c.text, borderColor: c.border, backgroundColor: c.inputBg, marginTop: 4 }]}

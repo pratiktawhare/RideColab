@@ -57,6 +57,7 @@ export async function getSuggestedStopovers(
 export async function checkWeeklyLimit(riderId: string): Promise<void> {
   const limitStr = await getConfig('trip.weekly_limit', '14');
   const limit = parseInt(limitStr, 10);
+  if (!Number.isFinite(limit) || limit <= 0) return;
 
   // Materialise reset if cron missed (Render sleep mitigation)
   await query(
@@ -74,8 +75,10 @@ export async function checkWeeklyLimit(riderId: string): Promise<void> {
 
   const used = res.rows[0]?.weekly_trips_used ?? 0;
   if (used >= limit) {
-    const err = new Error(`WEEKLY_LIMIT_EXCEEDED`);
-    err.name = 'WEEKLY_LIMIT_EXCEEDED';
+    const err = Object.assign(new Error('WEEKLY_LIMIT_EXCEEDED'), {
+      name: 'WEEKLY_LIMIT_EXCEEDED',
+      limit,
+    });
     throw err;
   }
 }

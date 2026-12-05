@@ -699,3 +699,208 @@ export const trustApi = {
 
   getPublicProfile: (userId: string) => request<PublicUserProfile>(`/users/${userId}`),
 };
+
+// ─── Communities, Ride Alerts & Notification Inbox (Phase 11) ─
+export interface Community {
+  id: string;
+  name: string;
+  description: string | null;
+  invite_code: string;
+  category: 'college' | 'workplace' | 'neighborhood' | 'general' | string;
+  city: string;
+  status: 'pending' | 'approved' | 'rejected';
+  is_active: boolean;
+  created_by: string | null;
+  member_count: number;
+  is_member: boolean;
+  is_verified_member: boolean;
+  my_role: 'admin' | 'member' | null;
+  created_at: string;
+}
+
+export interface CommunityMember {
+  user_id: string;
+  name: string;
+  role: 'admin' | 'member';
+  is_verified_member: boolean;
+  joined_at: string;
+  trust_score: number;
+}
+
+export interface CommunityPost {
+  id: string;
+  community_id: string;
+  author_id: string;
+  author_name: string;
+  title: string | null;
+  body: string;
+  is_pinned: boolean;
+  created_at: string;
+}
+
+export interface CommunityRideNeeded {
+  id: string;
+  community_id: string;
+  requester_id: string;
+  requester_name: string;
+  requester_trust: number;
+  origin_label: string;
+  origin_lat: number;
+  origin_lng: number;
+  dest_label: string;
+  dest_lat: number;
+  dest_lng: number;
+  depart_at: string;
+  seats_needed: number;
+  notes: string | null;
+  status: string;
+  created_at: string;
+}
+
+export interface LeaderboardEntry {
+  user_id: string;
+  name: string;
+  is_verified_member: boolean;
+  trust_score: number;
+  shared_rides_count: number;
+  co2_saved_kg: number;
+}
+
+export const communitiesApi = {
+  list: () => request<Community[]>('/communities'),
+
+  requestNew: (data: {
+    name: string;
+    description?: string;
+    category?: 'college' | 'workplace' | 'neighborhood' | 'general';
+    city?: string;
+  }) =>
+    request<Community>('/communities/request', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    }),
+
+  join: (communityId: string, invite_code?: string) =>
+    request<Community>(`/communities/${communityId}/join`, {
+      method: 'POST',
+      body: JSON.stringify(invite_code ? { invite_code } : {}),
+    }),
+
+  joinByCode: (invite_code: string) =>
+    request<Community>('/communities/join-by-code', {
+      method: 'POST',
+      body: JSON.stringify({ invite_code }),
+    }),
+
+  leave: (communityId: string) =>
+    request<{ left: boolean }>(`/communities/${communityId}/leave`, { method: 'DELETE' }),
+
+  vouch: (communityId: string, target_user_id: string) =>
+    request<{ verified: boolean }>(`/communities/${communityId}/vouch`, {
+      method: 'POST',
+      body: JSON.stringify({ target_user_id }),
+    }),
+
+  members: (communityId: string) =>
+    request<CommunityMember[]>(`/communities/${communityId}/members`),
+
+  feed: (communityId: string) =>
+    request<CommunityPost[]>(`/communities/${communityId}/feed`),
+
+  createPost: (communityId: string, data: { title?: string; body: string; is_pinned?: boolean }) =>
+    request<CommunityPost>(`/communities/${communityId}/posts`, {
+      method: 'POST',
+      body: JSON.stringify(data),
+    }),
+
+  ridesNeeded: (communityId: string) =>
+    request<CommunityRideNeeded[]>(`/communities/${communityId}/rides-needed`),
+
+  createRideNeeded: (
+    communityId: string,
+    data: {
+      origin_label: string;
+      origin_lat: number;
+      origin_lng: number;
+      dest_label: string;
+      dest_lat: number;
+      dest_lng: number;
+      depart_at: string;
+      seats_needed?: number;
+      notes?: string;
+    },
+  ) =>
+    request<CommunityRideNeeded>(`/communities/${communityId}/rides-needed`, {
+      method: 'POST',
+      body: JSON.stringify(data),
+    }),
+
+  leaderboard: (communityId: string) =>
+    request<LeaderboardEntry[]>(`/communities/${communityId}/leaderboard`),
+};
+
+export interface RideAlert {
+  id: string;
+  user_id: string;
+  community_id: string | null;
+  origin_label: string;
+  origin_lat: number;
+  origin_lng: number;
+  dest_label: string;
+  dest_lat: number;
+  dest_lng: number;
+  depart_from: string;
+  depart_to: string;
+  radius_m: number;
+  seats_needed: number;
+  is_active: boolean;
+  last_matched_trip_id: string | null;
+  created_at: string;
+}
+
+export const rideAlertsApi = {
+  list: () => request<RideAlert[]>('/ride-alerts'),
+
+  create: (data: {
+    community_id?: string | null;
+    origin_label: string;
+    origin_lat: number;
+    origin_lng: number;
+    dest_label: string;
+    dest_lat: number;
+    dest_lng: number;
+    depart_from: string;
+    depart_to: string;
+    radius_m?: number;
+    seats_needed?: number;
+  }) =>
+    request<RideAlert>('/ride-alerts', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    }),
+
+  remove: (id: string) =>
+    request<{ deleted: boolean }>(`/ride-alerts/${id}`, { method: 'DELETE' }),
+};
+
+export interface UserNotification {
+  id: string;
+  user_id: string;
+  type: string;
+  title: string;
+  body: string;
+  data: Record<string, unknown> | null;
+  is_read: boolean;
+  created_at: string;
+}
+
+export const notificationsApi = {
+  list: (limit = 30) =>
+    request<{ items: UserNotification[]; unread_count: number }>(`/notifications?limit=${limit}`),
+
+  markRead: (id: string) =>
+    request<{ id: string; is_read: boolean }>(`/notifications/${id}/read`, { method: 'PATCH' }),
+
+  markAllRead: () =>
+    request<{ updated: boolean }>('/notifications/read-all', { method: 'POST' }),
+};
