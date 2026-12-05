@@ -8,6 +8,13 @@ export interface RoutePoint {
   label?: string;
 }
 
+export interface MapStopover {
+  order?: number;
+  label?: string;
+  lat: number;
+  lng: number;
+}
+
 interface Props {
   locations: { userId: string; lat: number; lng: number }[];
   myUserId: string;
@@ -18,6 +25,14 @@ interface Props {
   destination?: RoutePoint | null;
   pickup?: RoutePoint | null;
   dropoff?: RoutePoint | null;
+  stopovers?: MapStopover[] | null;
+  navigationMode?: boolean;
+  focusCoord?: { lat: number; lng: number; zoom?: number; pitch?: number } | null;
+  showUserLocation?: boolean;
+  fitRouteSignal?: number;
+  myLocationSignal?: number;
+  androidView?: 'surface' | 'texture';
+  compact?: boolean;
   bottomPadding?: number;
 }
 
@@ -28,9 +43,12 @@ export default function LiveRideMap({
   destination,
   pickup,
   dropoff,
+  stopovers,
+  navigationMode = false,
   bottomPadding = 0,
 }: Props) {
   const hasLocation = locations.length > 0;
+  const orderedStops = [...(stopovers ?? [])].sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
   const showDistinctPickup =
     pickup &&
     origin &&
@@ -44,28 +62,35 @@ export default function LiveRideMap({
     <View style={[styles.container, { paddingBottom: bottomPadding }]}>
       <View style={styles.card}>
         <Text style={styles.icon}>🗺️</Text>
-        <Text style={styles.title}>Live Ride Tracking</Text>
+        <Text style={styles.title}>
+          {navigationMode ? 'In-App Navigation Preview' : 'Live Ride Route'}
+        </Text>
 
         {origin || destination ? (
           <View style={styles.routeBox}>
             {origin ? (
               <Text style={styles.routeItem} numberOfLines={1}>
-                🟢 Start: {origin.label ?? `${origin.lat.toFixed(4)}, ${origin.lng.toFixed(4)}`}
+                🟢 Start (A): {origin.label ?? `${origin.lat.toFixed(4)}, ${origin.lng.toFixed(4)}`}
               </Text>
             ) : null}
+            {orderedStops.map((st, idx) => (
+              <Text key={`web-stop-${idx}`} style={styles.routeItem} numberOfLines={1}>
+                🟡 Stop {idx + 1}: {st.label ?? `${st.lat.toFixed(4)}, ${st.lng.toFixed(4)}`}
+              </Text>
+            ))}
             {showDistinctPickup && pickup ? (
               <Text style={styles.routeItem} numberOfLines={1}>
-                🟡 Pickup: {pickup.label ?? `${pickup.lat.toFixed(4)}, ${pickup.lng.toFixed(4)}`}
+                📍 Pickup (P): {pickup.label ?? `${pickup.lat.toFixed(4)}, ${pickup.lng.toFixed(4)}`}
               </Text>
             ) : null}
             {showDistinctDropoff && dropoff ? (
               <Text style={styles.routeItem} numberOfLines={1}>
-                🟣 Dropoff: {dropoff.label ?? `${dropoff.lat.toFixed(4)}, ${dropoff.lng.toFixed(4)}`}
+                🏁 Dropoff (D): {dropoff.label ?? `${dropoff.lat.toFixed(4)}, ${dropoff.lng.toFixed(4)}`}
               </Text>
             ) : null}
             {destination ? (
               <Text style={styles.routeItem} numberOfLines={1}>
-                🔴 Destination: {destination.label ?? `${destination.lat.toFixed(4)}, ${destination.lng.toFixed(4)}`}
+                🔴 Destination (B): {destination.label ?? `${destination.lat.toFixed(4)}, ${destination.lng.toFixed(4)}`}
               </Text>
             ) : null}
           </View>
@@ -74,9 +99,9 @@ export default function LiveRideMap({
         <Text style={styles.sub}>
           {hasLocation
             ? `🟢 ${locations.length} active on ride (${riderId ? '🚗 Rider' : 'Occupants'})`
-            : '⏳ Acquiring GPS position…'}
+            : '🛣️ Route ready across all stops'}
         </Text>
-        <Text style={styles.hint}>Open Android/iOS app for full interactive vector map</Text>
+        <Text style={styles.hint}>Open Android/iOS build for interactive MapLibre vector map</Text>
       </View>
     </View>
   );

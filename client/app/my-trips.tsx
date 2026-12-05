@@ -32,9 +32,11 @@ const STATUS_LABEL: Record<string, string> = {
 
 function TripCard({
   trip,
+  onPress,
   onCancel,
 }: {
   trip: Trip;
+  onPress: () => void;
   onCancel: (id: string) => void;
 }) {
   const { theme } = useThemeStore();
@@ -44,14 +46,20 @@ function TripCard({
   const dateStr = depart.toLocaleDateString('en-IN', { weekday: 'short', day: 'numeric', month: 'short' });
   const timeStr = depart.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' });
   const distKm = trip.distance_m ? (trip.distance_m / 1000).toFixed(1) : null;
-  const farePerPax = trip.seats_total > 0
-    ? (Number(trip.fare_set) / (trip.seats_total + 1)).toFixed(0)
-    : '—';
+  const farePerPax = trip.fare_per_seat != null
+    ? Math.round(Number(trip.fare_per_seat)).toFixed(0)
+    : trip.seats_total > 0
+      ? Math.round(Number(trip.fare_set) / trip.seats_total).toFixed(0)
+      : '—';
 
   const canCancel = trip.status === 'open' || trip.status === 'full';
 
   return (
-    <View style={[styles.card, { backgroundColor: c.surface, borderColor: c.border }]}>
+    <TouchableOpacity
+      style={[styles.card, { backgroundColor: c.surface, borderColor: c.border }]}
+      onPress={onPress}
+      activeOpacity={0.85}
+    >
       {/* Status badge */}
       <View style={styles.cardHeader}>
         <View style={[styles.statusBadge, { backgroundColor: `${STATUS_COLOR[trip.status]}22` }]}>
@@ -115,7 +123,7 @@ function TripCard({
           <Text style={styles.cancelText}>Cancel trip</Text>
         </TouchableOpacity>
       )}
-    </View>
+    </TouchableOpacity>
   );
 }
 
@@ -214,7 +222,14 @@ export default function MyTripsScreen() {
             />
           }
           renderItem={({ item }) => (
-            <TripCard trip={item} onCancel={handleCancel} />
+            <TripCard
+              trip={item}
+              onPress={() => {
+                // eslint-disable-next-line @typescript-eslint/no-explicit-any
+                router.push({ pathname: '/trip-detail', params: { id: item.id } } as any);
+              }}
+              onCancel={handleCancel}
+            />
           )}
         />
       )}

@@ -90,6 +90,7 @@ export default function PostTripScreen() {
 
   // Booking mode & preferences
   const [instantBook, setInstantBook] = useState<boolean>(true);
+  const [allowEnRoutePickup, setAllowEnRoutePickup] = useState<boolean>(true);
   const [prefs, setPrefs] = useState<TripPreferences>({
     chat: 'friendly',
     smoking: false,
@@ -344,6 +345,7 @@ export default function PostTripScreen() {
         rrule: isRecurring ? 'FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR' : undefined,
         is_women_only: isWomenOnly,
         instant_book: instantBook,
+        allow_enroute_pickup: allowEnRoutePickup,
         max_two_in_back: maxTwoInBack,
         prefs,
         notes: notes.trim() || undefined,
@@ -734,6 +736,47 @@ export default function PostTripScreen() {
                 <Text style={[styles.modeTitle, { color: !instantBook ? c.accent : c.text }]}>📩 Review Each</Text>
                 <Text style={[styles.modeDesc, { color: c.textSecondary }]}>
                   Check passenger profile &amp; approve requests manually.
+                </Text>
+              </TouchableOpacity>
+            </View>
+
+            <Text style={[styles.prefSubLabel, { color: c.textSecondary, marginTop: 10 }]}>
+              🛣️ En-Route Pickup Mode (after you Start Ride)
+            </Text>
+            <View style={styles.row}>
+              <TouchableOpacity
+                style={[
+                  styles.modeOption,
+                  {
+                    backgroundColor: allowEnRoutePickup ? '#DCFCE7' : c.inputBg,
+                    borderColor: allowEnRoutePickup ? '#22C55E' : c.border,
+                  },
+                ]}
+                onPress={() => setAllowEnRoutePickup(true)}
+              >
+                <Text style={[styles.modeTitle, { color: allowEnRoutePickup ? '#166534' : c.text }]}>
+                  🟢 Live En-Route
+                </Text>
+                <Text style={[styles.modeDesc, { color: c.textSecondary }]}>
+                  Keep empty seats visible while driving so passengers at stopovers ahead can join.
+                </Text>
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                style={[
+                  styles.modeOption,
+                  {
+                    backgroundColor: !allowEnRoutePickup ? c.accentMuted : c.inputBg,
+                    borderColor: !allowEnRoutePickup ? c.accent : c.border,
+                  },
+                ]}
+                onPress={() => setAllowEnRoutePickup(false)}
+              >
+                <Text style={[styles.modeTitle, { color: !allowEnRoutePickup ? c.accent : c.text }]}>
+                  🔒 Pre-book Only
+                </Text>
+                <Text style={[styles.modeDesc, { color: c.textSecondary }]}>
+                  Scheduled mode: close public search as soon as you press Start Ride.
                 </Text>
               </TouchableOpacity>
             </View>

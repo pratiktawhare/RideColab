@@ -229,11 +229,45 @@ export interface Trip {
   duration_s: number | null;
   created_at: string;
   stopovers?: Stopover[];
+  route_geojson?: string | null;
+  rider_name?: string;
+  rider_trust?: number;
+  rider_avg_rating?: number;
+  rider_total_trips?: number;
+  bookings?: Booking[];
+  bookings_count?: number | string;
   corridor_radius_m?: number;
   instant_book?: boolean;
+  allow_enroute_pickup?: boolean;
   max_two_in_back?: boolean;
   prefs?: TripPreferences;
   return_trip_id?: string | null;
+}
+
+export interface RouteStep {
+  instruction: string;
+  road: string;
+  distance_m: number;
+  duration_s: number;
+  lat: number;
+  lng: number;
+  maneuver_type: string;
+  maneuver_modifier?: string;
+}
+
+export interface RouteLegSummary {
+  from_label: string;
+  to_label: string;
+  distance_m: number;
+  duration_s: number;
+}
+
+export interface RouteDirections {
+  distance_m: number;
+  duration_s: number;
+  steps: RouteStep[];
+  legs: RouteLegSummary[];
+  geojson: object;
 }
 
 export interface CreateTripPayload {
@@ -256,6 +290,7 @@ export interface CreateTripPayload {
   stopovers?: Stopover[];
   corridor_radius_m?: number;
   instant_book?: boolean;
+  allow_enroute_pickup?: boolean;
   max_two_in_back?: boolean;
   prefs?: TripPreferences;
   return_depart_at?: string;
@@ -269,15 +304,20 @@ export const tripsApi = {
     ),
   mine: (page = 1) => request<Trip[]>(`/trips/mine?page=${page}`),
   get: (id: string) => request<Trip>(`/trips/${id}`),
+  directions: (id: string) => request<RouteDirections>(`/trips/${id}/directions`),
   start: (id: string) => request<Trip>(`/trips/${id}/start`, { method: 'POST' }),
   complete: (id: string) => request<Trip>(`/trips/${id}/complete`, { method: 'POST' }),
   suggestStopovers: (coords: { origin_lat: number; origin_lng: number; dest_lat: number; dest_lng: number }) =>
     request<Array<{ name: string; lat: number; lng: number; category: string; position_fraction: number }>>(
       `/trips/suggest-stopovers?origin_lat=${coords.origin_lat}&origin_lng=${coords.origin_lng}&dest_lat=${coords.dest_lat}&dest_lng=${coords.dest_lng}`,
     ),
-  update: (id: string, data: Partial<Pick<Trip, 'fare_set' | 'fare_per_seat' | 'seats_total' | 'notes' | 'depart_at' | 'instant_book' | 'max_two_in_back' | 'prefs'>>) =>
+  update: (id: string, data: Partial<Pick<Trip, 'fare_set' | 'fare_per_seat' | 'seats_total' | 'notes' | 'depart_at' | 'instant_book' | 'allow_enroute_pickup' | 'max_two_in_back' | 'prefs'>>) =>
     request<Trip>(`/trips/${id}`, { method: 'PATCH', body: JSON.stringify(data) }),
-  cancel: (id: string) => request<{ message: string }>(`/trips/${id}`, { method: 'DELETE' }),
+  cancel: (id: string, reason?: string) =>
+    request<{ message: string; cancelled_bookings?: number }>(`/trips/${id}`, {
+      method: 'DELETE',
+      ...(reason ? { body: JSON.stringify({ reason }) } : {}),
+    }),
 };
 
 // ─── Health check ─────────────────────────────────────────────
@@ -305,6 +345,11 @@ export interface MatchResult {
   departure_time: string;
   origin_label: string;
   destination_label: string;
+  origin_lat?: number;
+  origin_lng?: number;
+  dest_lat?: number;
+  dest_lng?: number;
+  route_geojson?: string | null;
   seats_available: number;
   seats_total?: number;
   fare_set: number | null;
@@ -319,6 +364,8 @@ export interface MatchResult {
   relative_time_badge: string;
   is_women_only: boolean;
   instant_book?: boolean;
+  allow_enroute_pickup?: boolean;
+  trip_status?: 'open' | 'in_progress';
   max_two_in_back?: boolean;
   prefs?: TripPreferences;
   vehicle_type: string;
@@ -404,6 +451,7 @@ export interface Booking {
   depart_at: string;
   trip_status?: string;
   instant_book?: boolean;
+  allow_enroute_pickup?: boolean;
   max_two_in_back?: boolean;
   prefs?: TripPreferences;
   rider_name: string;

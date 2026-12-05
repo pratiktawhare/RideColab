@@ -54,7 +54,11 @@ function RideMatchCard({
           <Text style={[styles.trustBadge, { color: c.accent }]}>⭐ {match.trust_score}</Text>
         </View>
         <View style={{ flexDirection: 'row', gap: 6, alignItems: 'center' }}>
-          {match.relative_time_badge ? (
+          {match.trip_status === 'in_progress' ? (
+            <View style={[styles.timeBadge, { backgroundColor: '#DCFCE7' }]}>
+              <Text style={[styles.timeBadgeText, { color: '#15803D', fontWeight: '800' }]}>🟢 Live · On route</Text>
+            </View>
+          ) : match.relative_time_badge ? (
             <View style={[styles.timeBadge, { backgroundColor: c.accentMuted }]}>
               <Text style={[styles.timeBadgeText, { color: c.accent }]}>{match.relative_time_badge}</Text>
             </View>

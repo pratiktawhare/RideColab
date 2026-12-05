@@ -102,6 +102,7 @@ export async function createBooking(
       fare_cap: number;
       seats_total: number;
       instant_book: boolean;
+      allow_enroute_pickup: boolean;
       origin_label: string;
       origin_lat: number;
       origin_lng: number;
@@ -110,7 +111,9 @@ export async function createBooking(
       dest_lng: number;
     }>(
       `SELECT t.id, t.rider_id, t.status, t.seats_available, t.fare_set,
-              t.fare_per_seat, t.fare_cap, t.seats_total, COALESCE(t.instant_book, false) AS instant_book,
+              t.fare_per_seat, t.fare_cap, t.seats_total,
+              COALESCE(t.instant_book, false) AS instant_book,
+              COALESCE(t.allow_enroute_pickup, false) AS allow_enroute_pickup,
               t.origin_label, t.origin_lat, t.origin_lng,
               t.dest_label, t.dest_lat, t.dest_lng
        FROM trips t
@@ -124,7 +127,8 @@ export async function createBooking(
 
     const trip = tripRes.rows[0]!;
 
-    if (trip.status !== 'open') {
+    const canBookEnRoute = trip.status === 'in_progress' && trip.allow_enroute_pickup;
+    if (trip.status !== 'open' && !canBookEnRoute) {
       throw Object.assign(new Error('Trip is not open for booking'), { code: 'TRIP_NOT_OPEN', status: 409 });
     }
 
@@ -235,6 +239,7 @@ export async function getBookingById(
             t.origin_lat, t.origin_lng, t.dest_lat, t.dest_lng,
             t.status AS trip_status,
             COALESCE(t.instant_book, false) AS instant_book,
+            COALESCE(t.allow_enroute_pickup, false) AS allow_enroute_pickup,
             COALESCE(t.max_two_in_back, false) AS max_two_in_back,
             COALESCE(t.prefs, '{}'::jsonb) AS prefs,
             COALESCE(t.stopovers, '[]'::jsonb) AS stopovers,
@@ -269,6 +274,7 @@ export async function getMyBookings(userId: string): Promise<BookingRow[]> {
             t.origin_lat, t.origin_lng, t.dest_lat, t.dest_lng,
             t.status AS trip_status,
             COALESCE(t.instant_book, false) AS instant_book,
+            COALESCE(t.allow_enroute_pickup, false) AS allow_enroute_pickup,
             COALESCE(t.max_two_in_back, false) AS max_two_in_back,
             COALESCE(t.prefs, '{}'::jsonb) AS prefs,
             COALESCE(t.stopovers, '[]'::jsonb) AS stopovers,

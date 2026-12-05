@@ -268,3 +268,191 @@ export async function getRoute(
     source,
   };
 }
+
+// ── Turn-by-turn directions for In-App Navigation ─────────────
+export interface RouteStep {
+  instruction: string;
+  road: string;
+  distance_m: number;
+  duration_s: number;
+  lat: number;
+  lng: number;
+  maneuver_type: string;
+  maneuver_modifier?: string;
+}
+
+export interface RouteLegSummary {
+  from_label: string;
+  to_label: string;
+  distance_m: number;
+  duration_s: number;
+}
+
+export interface RouteDirections {
+  distance_m: number;
+  duration_s: number;
+  steps: RouteStep[];
+  legs: RouteLegSummary[];
+  geojson: object;
+}
+
+function formatOsrmInstruction(
+  type: string,
+  modifier: string | undefined,
+  roadName: string,
+): string {
+  const modText = modifier ? modifier.replace(/_/g, ' ') : '';
+  const roadPart = roadName ? ` onto ${roadName}` : '';
+  switch (type) {
+    case 'depart':
+      return roadName ? `Head on ${roadName}` : 'Start driving along the route';
+    case 'arrive':
+      return 'Arrive at destination';
+    case 'turn':
+    case 'new name':
+    case 'end of road':
+      return `${modifier ? `Turn ${modText}` : 'Continue'}${roadPart}`;
+    case 'merge':
+      return `Merge ${modText}${roadPart}`;
+    case 'fork':
+      return `Keep ${modText || 'straight'} at fork${roadPart}`;
+    case 'roundabout':
+    case 'rotary':
+      return `Take roundabout${roadPart}`;
+    case 'off ramp':
+    case 'on ramp':
+      return `Take ramp ${modText}${roadPart}`;
+    default:
+      return roadName ? `Continue on ${roadName}` : 'Continue straight';
+  }
+}
+
+export async function getRouteDirections(
+  originLat: number,
+  originLng: number,
+  destLat: number,
+  destLng: number,
+  stopovers: StopoverCoord[] = [],
+  originLabel = 'Start',
+  destLabel = 'Destination',
+): Promise<RouteDirections> {
+  const orderedStops = [...stopovers].sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+  const waypoints: Array<{ label: string; lat: number; lng: number }> = [
+    { label: originLabel, lat: originLat, lng: originLng },
+    ...orderedStops.map((s, idx) => ({
+      label: s.label || `Stop ${idx + 1}`,
+      lat: Number(s.lat),
+      lng: Number(s.lng),
+    })),
+    { label: destLabel, lat: destLat, lng: destLng },
+  ];
+
+  const coords = waypoints.map((w) => `${w.lng},${w.lat}`).join(';');
+  const url = `https://router.project-osrm.org/route/v1/driving/${coords}?overview=full&geometries=geojson&steps=true`;
+
+  try {
+    const res = await fetch(url, {
+      headers: { Accept: 'application/json' },
+      signal: AbortSignal.timeout(8000),
+    });
+    if (res.ok) {
+      const data = (await res.json()) as {
+        routes?: Array<{
+          distance: number;
+          duration: number;
+          geometry: object;
+          legs?: Array<{
+            distance: number;
+            duration: number;
+            steps?: Array<{
+              distance: number;
+              duration: number;
+              name?: string;
+              maneuver?: {
+                type?: string;
+                modifier?: string;
+                location?: [number, number];
+              };
+            }>;
+          }>;
+        }>;
+      };
+
+      const route = data.routes?.[0];
+      if (route && route.geometry) {
+        const steps: RouteStep[] = [];
+        const legs: RouteLegSummary[] = [];
+
+        (route.legs ?? []).forEach((leg, legIdx) => {
+          const fromWp = waypoints[legIdx];
+          const toWp = waypoints[legIdx + 1];
+          legs.push({
+            from_label: fromWp?.label ?? `Stop ${legIdx}`,
+            to_label: toWp?.label ?? 'Destination',
+            distance_m: Math.round(leg.distance),
+            duration_s: Math.round(leg.duration),
+          });
+
+          for (const st of leg.steps ?? []) {
+            const loc = st.maneuver?.location;
+            const mType = st.maneuver?.type ?? 'continue';
+            const mMod = st.maneuver?.modifier;
+            const road = st.name?.trim() ?? '';
+            steps.push({
+              instruction:
+                mType === 'arrive' && toWp
+                  ? `Arrive at ${toWp.label}`
+                  : formatOsrmInstruction(mType, mMod, road),
+              road,
+              distance_m: Math.round(st.distance),
+              duration_s: Math.round(st.duration),
+              lat: loc?.[1] ?? toWp?.lat ?? destLat,
+              lng: loc?.[0] ?? toWp?.lng ?? destLng,
+              maneuver_type: mType,
+              maneuver_modifier: mMod,
+            });
+          }
+        });
+
+        return {
+          distance_m: Math.round(route.distance),
+          duration_s: Math.round(route.duration),
+          steps,
+          legs,
+          geojson: route.geometry,
+        };
+      }
+    }
+  } catch (err) {
+    logger.warn({ err }, 'OSRM turn-by-turn directions failed — using waypoint fallback');
+  }
+
+  // Fallback leg-by-leg guidance
+  const fb = buildFallbackRoute(originLat, originLng, destLat, destLng, orderedStops);
+  const steps: RouteStep[] = [];
+  const legs: RouteLegSummary[] = [];
+  for (let i = 0; i < waypoints.length - 1; i++) {
+    const a = waypoints[i]!;
+    const b = waypoints[i + 1]!;
+    const dM = Math.max(300, Math.round(haversineMeters(a.lat, a.lng, b.lat, b.lng) * 1.3));
+    const durS = Math.max(60, Math.round((dM / 1000) * 150));
+    legs.push({ from_label: a.label, to_label: b.label, distance_m: dM, duration_s: durS });
+    steps.push({
+      instruction: `Drive towards ${b.label}`,
+      road: `${a.label} → ${b.label}`,
+      distance_m: dM,
+      duration_s: durS,
+      lat: b.lat,
+      lng: b.lng,
+      maneuver_type: i === waypoints.length - 2 ? 'arrive' : 'continue',
+    });
+  }
+
+  return {
+    distance_m: fb.distance_m,
+    duration_s: fb.duration_s,
+    steps,
+    legs,
+    geojson: fb.geojson,
+  };
+}

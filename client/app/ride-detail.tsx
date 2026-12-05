@@ -6,13 +6,15 @@
 // ─────────────────────────────────────────────────────────────
 import React, { useState } from 'react';
 import {
-  View, Text, ScrollView, StyleSheet, TouchableOpacity, Alert, ActivityIndicator,
+  View, Text, StyleSheet, TouchableOpacity, Alert, ActivityIndicator,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
 import { useThemeStore } from '@/store/themeStore';
+import { useAuthStore } from '@/store/authStore';
 import { useTripsStore } from '@/store/tripsStore';
 import { bookingApi } from '@/services/api';
+import { RouteMapLayout } from '@/components/RouteMapLayout';
 
 const CHAT_LABELS: Record<string, string> = {
   quiet: '🤫 Quiet ride',
@@ -30,6 +32,7 @@ export default function RideDetailScreen() {
   const router = useRouter();
   const { theme } = useThemeStore();
   const c = theme.colors;
+  const { user } = useAuthStore();
   const { selectedRide, setSelectedRide } = useTripsStore();
 
   const [seats, setSeats] = useState<number>(selectedRide?.seats ?? 1);
@@ -110,37 +113,83 @@ export default function RideDetailScreen() {
   };
 
   return (
-    <SafeAreaView style={[styles.root, { backgroundColor: c.background }]} edges={['top']}>
-      {/* Top Header */}
-      <View style={[styles.header, { borderBottomColor: c.border }]}>
-        <TouchableOpacity onPress={() => router.back()}>
-          <Text style={[styles.backText, { color: c.accent }]}>← Back</Text>
+    <RouteMapLayout
+      title="Ride Details"
+      onBack={() => router.back()}
+      myUserId={user?.id ?? ''}
+      riderId={match.rider_id}
+      isRider={false}
+      routeGeoJson={match.route_geojson ?? null}
+      origin={
+        match.origin_lat != null && match.origin_lng != null
+          ? { lat: Number(match.origin_lat), lng: Number(match.origin_lng), label: match.origin_label }
+          : null
+      }
+      destination={
+        match.dest_lat != null && match.dest_lng != null
+          ? { lat: Number(match.dest_lat), lng: Number(match.dest_lng), label: match.destination_label }
+          : null
+      }
+      pickup={
+        match.smart_pickup
+          ? { lat: match.smart_pickup.lat, lng: match.smart_pickup.lng, label: match.smart_pickup.landmark ?? pickup?.label }
+          : pickup ?? null
+      }
+      dropoff={
+        match.smart_dropoff
+          ? { lat: match.smart_dropoff.lat, lng: match.smart_dropoff.lng, label: match.smart_dropoff.landmark ?? dropoff?.label }
+          : dropoff ?? null
+      }
+      stopovers={match.stopovers ?? null}
+      distanceKm={match.total_distance_km ?? match.sub_leg_distance_km}
+      durationMins={match.duration_mins}
+      footer={
+        <TouchableOpacity
+          style={[styles.bookBtn, { backgroundColor: c.accent }]}
+          onPress={handleBook}
+          disabled={bookingLoading}
+        >
+          {bookingLoading ? (
+            <ActivityIndicator color="#fff" />
+          ) : (
+            <Text style={styles.bookBtnText}>
+              {match.instant_book
+                ? `⚡ Book Instantly · ₹${totalContribution}`
+                : `📩 Request ${seats} Seat${seats > 1 ? 's' : ''} · ₹${totalContribution}`}
+            </Text>
+          )}
         </TouchableOpacity>
-        <Text style={[styles.headerTitle, { color: c.text }]}>Ride Details</Text>
-        <View style={{ width: 48 }} />
+      }
+    >
+      {/* Live En-Route Banner (if driver already started & enabled mid-route pickups) */}
+      {match.trip_status === 'in_progress' && (
+        <View style={[styles.instantPill, { backgroundColor: '#DCFCE7', borderColor: '#22C55E', alignSelf: 'stretch' }]}>
+          <Text style={[styles.instantPillText, { textAlign: 'center' }]}>
+            🚗 Driver is already on the route — board right at your stopover!
+          </Text>
+        </View>
+      )}
+
+      {/* Date & Booking Badge */}
+      <View style={styles.dateRow}>
+        <View>
+          <Text style={[styles.dateTitle, { color: c.text }]}>{dateStr}</Text>
+          <Text style={[styles.timeSub, { color: c.accent }]}>
+            🕐 Departs {timeStr} {match.relative_time_badge ? `· ${match.relative_time_badge}` : ''}
+          </Text>
+        </View>
+        {match.instant_book ? (
+          <View style={[styles.instantPill, { backgroundColor: '#DCFCE7', borderColor: '#22C55E' }]}>
+            <Text style={styles.instantPillText}>⚡ Instant Book</Text>
+          </View>
+        ) : (
+          <View style={[styles.instantPill, { backgroundColor: c.inputBg, borderColor: c.border }]}>
+            <Text style={[styles.instantPillText, { color: c.textSecondary }]}>📩 Approval Req.</Text>
+          </View>
+        )}
       </View>
 
-      <ScrollView contentContainerStyle={styles.scroll} showsVerticalScrollIndicator={false}>
-        {/* Date & Booking Badge */}
-        <View style={styles.dateRow}>
-          <View>
-            <Text style={[styles.dateTitle, { color: c.text }]}>{dateStr}</Text>
-            <Text style={[styles.timeSub, { color: c.accent }]}>
-              🕐 Departs {timeStr} {match.relative_time_badge ? `· ${match.relative_time_badge}` : ''}
-            </Text>
-          </View>
-          {match.instant_book ? (
-            <View style={[styles.instantPill, { backgroundColor: '#DCFCE7', borderColor: '#22C55E' }]}>
-              <Text style={styles.instantPillText}>⚡ Instant Book</Text>
-            </View>
-          ) : (
-            <View style={[styles.instantPill, { backgroundColor: c.inputBg, borderColor: c.border }]}>
-              <Text style={[styles.instantPillText, { color: c.textSecondary }]}>📩 Approval Req.</Text>
-            </View>
-          )}
-        </View>
-
-        {/* Route & Meeting Points Timeline */}
+      {/* Route & Meeting Points Timeline */}
         <View style={[styles.card, { backgroundColor: c.surface, borderColor: c.border }]}>
           <Text style={[styles.sectionTitle, { color: c.text }]}>Route &amp; Meeting Points</Text>
 
@@ -173,9 +222,12 @@ export default function RideDetailScreen() {
             {/* Stopovers if any */}
             {match.stopovers && match.stopovers.length > 0 && (
               <View style={styles.stopoverNote}>
-                <Text style={[styles.tlLabelMuted, { color: c.textMuted }]}>
-                  Via stops: {match.stopovers.map((s) => s.label).join(' → ')}
-                </Text>
+                <Text style={[styles.tlLabelMuted, { color: '#B45309', marginBottom: 4 }]}>Route Stopovers</Text>
+                {match.stopovers.map((s, idx) => (
+                  <Text key={`rd-stop-${idx}`} style={[styles.tlText, { color: c.textSecondary, marginBottom: 2 }]}>
+                    🟡 Stop {idx + 1}: {s.label}
+                  </Text>
+                ))}
               </View>
             )}
 
@@ -327,27 +379,7 @@ export default function RideDetailScreen() {
             </Text>
           </View>
         </View>
-      </ScrollView>
-
-      {/* Bottom Booking Action */}
-      <View style={[styles.footer, { backgroundColor: c.surface, borderTopColor: c.border }]}>
-        <TouchableOpacity
-          style={[styles.bookBtn, { backgroundColor: c.accent }]}
-          onPress={handleBook}
-          disabled={bookingLoading}
-        >
-          {bookingLoading ? (
-            <ActivityIndicator color="#fff" />
-          ) : (
-            <Text style={styles.bookBtnText}>
-              {match.instant_book
-                ? `⚡ Book Instantly · ₹${totalContribution}`
-                : `📩 Request ${seats} Seat${seats > 1 ? 's' : ''} · ₹${totalContribution}`}
-            </Text>
-          )}
-        </TouchableOpacity>
-      </View>
-    </SafeAreaView>
+    </RouteMapLayout>
   );
 }
 
@@ -372,6 +404,9 @@ const styles = StyleSheet.create({
     borderRadius: 16, borderWidth: 1, paddingHorizontal: 12, paddingVertical: 6,
   },
   instantPillText: { fontSize: 12, fontWeight: '800', color: '#15803D' },
+
+  mapCard: { borderRadius: 16, borderWidth: 1, overflow: 'hidden' },
+  mapFrame: { height: 205, width: '100%' },
 
   card: { borderRadius: 16, borderWidth: 1, padding: 16, gap: 12 },
   sectionTitle: { fontSize: 15, fontWeight: '700' },

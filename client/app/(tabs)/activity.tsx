@@ -5,10 +5,10 @@
 import React, { useEffect, useState, useCallback, useMemo } from 'react';
 import {
   View, Text, StyleSheet, FlatList,
-  TouchableOpacity, ActivityIndicator, RefreshControl, Alert, Linking, Platform,
+  TouchableOpacity, ActivityIndicator, RefreshControl, Alert,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { useRouter } from 'expo-router';
+import { useRouter, useFocusEffect } from 'expo-router';
 import { useThemeStore } from '@/store/themeStore';
 import { useAuthStore } from '@/store/authStore';
 import { bookingApi, tripsApi, Booking, Trip } from '@/services/api';
@@ -23,6 +23,14 @@ const STATUS_COLORS: Record<string, { bg: string; text: string; label: string }>
   cancelled: { bg: '#FEE2E2', text: '#991B1B', label: '🚫 Cancelled'         },
 };
 
+const TRIP_STATUS_COLORS: Record<string, { bg: string; text: string; label: string }> = {
+  open:        { bg: '#DCFCE7', text: '#166534', label: '🟢 Open'       },
+  full:        { bg: '#FEF3C7', text: '#92400E', label: '💺 Full'       },
+  in_progress: { bg: '#DBEAFE', text: '#1E40AF', label: '🚗 In Ride'    },
+  completed:   { bg: '#F3F4F6', text: '#374151', label: '🏁 Completed'  },
+  cancelled:   { bg: '#FEE2E2', text: '#991B1B', label: '🚫 Cancelled'  },
+};
+
 // ─────────────────────────────────────────────────────────────
 // 1. DRIVER TRIP CARD (Trip-Centric View)
 // ─────────────────────────────────────────────────────────────
@@ -32,6 +40,7 @@ function DriverTripCard({
   onAccept,
   onDecline,
   onStartTrip,
+  onCancelTrip,
   actionLoadingId,
   c,
   router,
@@ -41,6 +50,7 @@ function DriverTripCard({
   onAccept: (id: string) => void;
   onDecline: (id: string) => void;
   onStartTrip: (trip: Trip, activeBookingId?: string) => void;
+  onCancelTrip: (trip: Trip) => void;
   actionLoadingId: string | null;
   c: Record<string, string>;
   router: ReturnType<typeof useRouter>;
@@ -59,76 +69,89 @@ function DriverTripCard({
       })
     : '';
 
-  const openNavigation = () => {
-    const dest = `${trip.dest_lat},${trip.dest_lng}`;
-    const label = encodeURIComponent(trip.dest_label || 'Destination');
-    const geoUrl = `geo:${dest}?q=${dest}(${label})`;
-    const osmUrl = `https://www.openstreetmap.org/directions?engine=fossgis_osrm_car&route=${trip.origin_lat}%2C${trip.origin_lng}%3B${trip.dest_lat}%2C${trip.dest_lng}`;
+  const tripBadge = TRIP_STATUS_COLORS[trip.status] ?? TRIP_STATUS_COLORS.open;
+  const canCancelTrip = trip.status === 'open' || trip.status === 'full';
 
-    if (Platform.OS === 'android') {
-      Linking.canOpenURL(geoUrl)
-        .then((supported) => {
-          if (supported) return Linking.openURL(geoUrl);
-          return Linking.openURL(osmUrl);
-        })
-        .catch(() => Linking.openURL(osmUrl));
-    } else if (Platform.OS === 'ios') {
-      Linking.openURL(`maps://?daddr=${dest}&q=${label}`).catch(() => Linking.openURL(osmUrl));
-    } else {
-      Linking.openURL(osmUrl).catch(() => Alert.alert('Error', 'Could not open navigation.'));
-    }
+  const openDetails = () => {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    router.push({ pathname: '/trip-detail', params: { id: trip.id } } as any);
+  };
+
+  const openInAppNavigation = () => {
+    const activeBooking = acceptedPassengers[0] ?? bookings[0];
+    router.push({
+      pathname: '/live-ride',
+      params: {
+        tripId: trip.id,
+        mode: 'navigate',
+        ...(activeBooking ? { bookingId: activeBooking.id } : {}),
+      },
+    });
   };
 
   return (
     <View style={[styles.card, { backgroundColor: c.surface, borderColor: pendingRequests.length > 0 ? '#F59E0B' : c.border }]}>
-      {/* Header: Date + Seats Gauge */}
-      <View style={styles.cardTop}>
-        <View style={styles.headerLeft}>
-          <Text style={[styles.tripDateText, { color: c.accent }]}>🗓️ {dateStr}</Text>
-          {trip.vehicle_name ? (
-            <Text style={[styles.vehicleSubText, { color: c.textSecondary }]}>
-              🚗 {trip.vehicle_name} · ₹{trip.fare_per_seat != null ? Math.round(trip.fare_per_seat) : Math.round(trip.fare_set / Math.max(1, trip.seats_total))}/seat
-              {trip.instant_book ? ' · ⚡ Instant' : ''}
-            </Text>
-          ) : null}
-        </View>
-        <View style={[styles.seatGauge, { backgroundColor: bookedSeats >= trip.seats_total ? '#FEF2F2' : c.accentMuted }]}>
-          <Text style={[styles.seatGaugeText, { color: bookedSeats >= trip.seats_total ? '#DC2626' : c.accent }]}>
-            💺 {bookedSeats}/{trip.seats_total} Booked
-          </Text>
-        </View>
-      </View>
-
-      {/* Main Route */}
-      <View style={styles.routeContainer}>
-        <View style={styles.routeRow}>
-          <Text style={[styles.routeDot, { color: '#10B981' }]}>●</Text>
-          <Text style={[styles.routeLabel, { color: c.text }]} numberOfLines={1}>
-            {trip.origin_label}
-          </Text>
-        </View>
-        <View style={[styles.routeLine, { backgroundColor: c.border }]} />
-        <View style={styles.routeRow}>
-          <Text style={[styles.routeDot, { color: '#EF4444' }]}>●</Text>
-          <Text style={[styles.routeLabel, { color: c.text }]} numberOfLines={1}>
-            {trip.dest_label}
-          </Text>
-        </View>
-      </View>
-
-      {/* Stopovers Chips */}
-      {trip.stopovers && trip.stopovers.length > 0 && (
-        <View style={styles.stopoversRow}>
-          <Text style={[styles.stopoverHeading, { color: c.textMuted }]}>Via Stops:</Text>
-          {trip.stopovers.map((s, idx) => (
-            <View key={idx} style={[styles.stopoverChip, { backgroundColor: c.inputBg }]}>
-              <Text style={[styles.stopoverChipText, { color: c.textSecondary }]}>{s.label}</Text>
+      {/* Tappable Card Body — opens full BlaBlaCar Trip Details */}
+      <TouchableOpacity onPress={openDetails} activeOpacity={0.8}>
+        {/* Header: Date + Status + Seats Gauge */}
+        <View style={styles.cardTop}>
+          <View style={styles.headerLeft}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+              <Text style={[styles.tripDateText, { color: c.accent }]}>🗓️ {dateStr}</Text>
+              <View style={[styles.miniStatusPill, { backgroundColor: tripBadge.bg, marginBottom: 0 }]}>
+                <Text style={[styles.miniStatusText, { color: tripBadge.text }]}>{tripBadge.label}</Text>
+              </View>
             </View>
-          ))}
+            {trip.vehicle_name ? (
+              <Text style={[styles.vehicleSubText, { color: c.textSecondary }]}>
+                🚗 {trip.vehicle_name} · ₹{trip.fare_per_seat != null ? Math.round(trip.fare_per_seat) : Math.round(trip.fare_set / Math.max(1, trip.seats_total))}/seat
+                {trip.instant_book ? ' · ⚡ Instant' : ''}
+              </Text>
+            ) : null}
+          </View>
+          <View style={{ alignItems: 'flex-end', gap: 4 }}>
+            <View style={[styles.seatGauge, { backgroundColor: bookedSeats >= trip.seats_total ? '#FEF2F2' : c.accentMuted }]}>
+              <Text style={[styles.seatGaugeText, { color: bookedSeats >= trip.seats_total ? '#DC2626' : c.accent }]}>
+                💺 {bookedSeats}/{trip.seats_total} Booked
+              </Text>
+            </View>
+            <Text style={{ fontSize: 11, fontWeight: '700', color: c.accent }}>Details ›</Text>
+          </View>
         </View>
-      )}
 
-      {/* Driver Actions: Start Ride / Live Ride + Turn-by-Turn Navigation */}
+        {/* Main Route */}
+        <View style={styles.routeContainer}>
+          <View style={styles.routeRow}>
+            <Text style={[styles.routeDot, { color: '#10B981' }]}>●</Text>
+            <Text style={[styles.routeLabel, { color: c.text }]} numberOfLines={1}>
+              {trip.origin_label}
+            </Text>
+          </View>
+          <View style={[styles.routeLine, { backgroundColor: c.border }]} />
+          <View style={styles.routeRow}>
+            <Text style={[styles.routeDot, { color: '#EF4444' }]}>●</Text>
+            <Text style={[styles.routeLabel, { color: c.text }]} numberOfLines={1}>
+              {trip.dest_label}
+            </Text>
+          </View>
+        </View>
+
+        {/* Stopovers Chips */}
+        {trip.stopovers && trip.stopovers.length > 0 && (
+          <View style={styles.stopoversRow}>
+            <Text style={[styles.stopoverHeading, { color: c.textMuted }]}>Via Stops:</Text>
+            {trip.stopovers.map((s, idx) => (
+              <View key={idx} style={[styles.stopoverChip, { backgroundColor: c.inputBg }]}>
+                <Text style={[styles.stopoverChipText, { color: c.textSecondary }]}>
+                  {idx + 1}. {s.label}
+                </Text>
+              </View>
+            ))}
+          </View>
+        )}
+      </TouchableOpacity>
+
+      {/* Driver Actions: Start Ride / Live Ride + In-App Navigation + Cancel */}
       {trip.status !== 'completed' && trip.status !== 'cancelled' && (
         <View style={styles.driverActionRow}>
           {trip.status === 'in_progress' ? (
@@ -166,10 +189,20 @@ function DriverTripCard({
 
           <TouchableOpacity
             style={[styles.actionBtnSecondary, { borderColor: c.accent, backgroundColor: c.accentMuted }]}
-            onPress={openNavigation}
+            onPress={openInAppNavigation}
           >
-            <Text style={[styles.actionBtnSecondaryText, { color: c.accent }]}>🗺️ Navigate</Text>
+            <Text style={[styles.actionBtnSecondaryText, { color: c.accent }]}>🧭 Route Nav</Text>
           </TouchableOpacity>
+
+          {canCancelTrip && (
+            <TouchableOpacity
+              style={[styles.cancelBtn, { borderColor: '#FCA5A5' }]}
+              onPress={() => onCancelTrip(trip)}
+              disabled={actionLoadingId === trip.id}
+            >
+              <Text style={{ color: '#DC2626', fontWeight: '700', fontSize: 12 }}>Cancel</Text>
+            </TouchableOpacity>
+          )}
         </View>
       )}
 
@@ -355,6 +388,18 @@ function PassengerTicketCard({
         </View>
       </View>
 
+      {/* Stopovers Chips (Passenger view) */}
+      {booking.stopovers && booking.stopovers.length > 0 && (
+        <View style={styles.stopoversRow}>
+          <Text style={[styles.stopoverHeading, { color: c.textMuted }]}>Via Stops:</Text>
+          {booking.stopovers.map((s, idx) => (
+            <View key={idx} style={[styles.stopoverChip, { backgroundColor: c.inputBg }]}>
+              <Text style={[styles.stopoverChipText, { color: c.textSecondary }]}>{s.label}</Text>
+            </View>
+          ))}
+        </View>
+      )}
+
       {/* Boarding OTP Box (Visible once accepted) */}
       {(booking.status === 'accepted' || booking.status === 'started') && booking.boarding_otp && (
         <View style={[styles.otpBox, { backgroundColor: '#F0FDF4', borderColor: '#86EFAC' }]}>
@@ -400,7 +445,7 @@ function PassengerTicketCard({
           </TouchableOpacity>
         )}
 
-        {booking.status === 'pending' && (
+        {(booking.status === 'pending' || booking.status === 'accepted') && (
           <TouchableOpacity
             style={[styles.cancelBtn, { borderColor: '#FCA5A5' }]}
             onPress={() => onCancel(booking.id)}
@@ -452,7 +497,42 @@ export default function ActivityScreen() {
 
   useEffect(() => { loadData(); }, [loadData]);
 
+  useFocusEffect(
+    useCallback(() => {
+      loadData(true);
+    }, [loadData]),
+  );
+
   const onRefresh = () => { setRefreshing(true); loadData(true); };
+
+  const handleCancelTrip = (trip: Trip) => {
+    const tripBookings = bookings.filter(
+      (b) => b.trip_id === trip.id && ['pending', 'accepted'].includes(b.status),
+    );
+    const warnMsg =
+      tripBookings.length > 0
+        ? `This will cancel your ride and notify ${tripBookings.length} booked/pending passenger(s).`
+        : 'Are you sure you want to cancel this offered ride?';
+
+    Alert.alert('Cancel Ride?', warnMsg, [
+      { text: 'Keep Ride', style: 'cancel' },
+      {
+        text: 'Yes, Cancel Ride',
+        style: 'destructive',
+        onPress: async () => {
+          setActionLoadingId(trip.id);
+          try {
+            await tripsApi.cancel(trip.id, 'Cancelled by driver');
+            await loadData(true);
+          } catch (e) {
+            Alert.alert('Error', (e as Error).message ?? 'Failed to cancel ride');
+          } finally {
+            setActionLoadingId(null);
+          }
+        },
+      },
+    ]);
+  };
 
   const handleStartTrip = async (trip: Trip, activeBookingId?: string) => {
     setActionLoadingId(trip.id);
@@ -699,6 +779,7 @@ export default function ActivityScreen() {
               onAccept={handleAccept}
               onDecline={handleDecline}
               onStartTrip={handleStartTrip}
+              onCancelTrip={handleCancelTrip}
               actionLoadingId={actionLoadingId}
               c={c}
               router={router}

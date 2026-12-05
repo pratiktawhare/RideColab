@@ -6,14 +6,14 @@
 import React, { useEffect, useState, useCallback, useRef } from 'react';
 import {
   View, Text, StyleSheet, ScrollView, TouchableOpacity,
-  TextInput, ActivityIndicator, Alert, KeyboardAvoidingView,
-  Platform, RefreshControl,
+  TextInput, ActivityIndicator, Alert,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useThemeStore } from '@/store/themeStore';
 import { useAuthStore } from '@/store/authStore';
 import { bookingApi, liveApi, Booking, ChatMessage } from '@/services/api';
+import { RouteMapLayout } from '@/components/RouteMapLayout';
 
 // ── Status colours ─────────────────────────────────────────────
 const STATUS_META: Record<string, { color: string; label: string; emoji: string }> = {
@@ -199,41 +199,63 @@ export default function BookingDetailScreen() {
   const canCancel = ['pending', 'accepted'].includes(booking.status);
   const isClosed = ['completed', 'cancelled', 'declined'].includes(booking.status);
 
+  const openFullLiveNav = () => {
+    router.push(`/live-ride?bookingId=${booking.id}&tripId=${booking.trip_id}&mode=navigate`);
+  };
+
   return (
-    <SafeAreaView style={[styles.root, { backgroundColor: c.background }]} edges={['top']}>
-      <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
-        {/* ── Header ── */}
-        <View style={[styles.header, { borderBottomColor: c.border }]}>
-          <TouchableOpacity onPress={() => router.back()}>
-            <Text style={[styles.backText, { color: c.accent }]}>← Back</Text>
-          </TouchableOpacity>
-          <Text style={[styles.headerTitle, { color: c.text }]}>Booking Details</Text>
-          <View style={{ width: 48 }} />
+    <RouteMapLayout
+      title="Booking Details"
+      onBack={() => router.back()}
+      myUserId={user?.id ?? ''}
+      riderId={booking.rider_id}
+      isRider={isRider}
+      routeGeoJson={booking.route_geojson ?? null}
+      origin={
+        booking.origin_lat != null && booking.origin_lng != null
+          ? { lat: Number(booking.origin_lat), lng: Number(booking.origin_lng), label: booking.origin_label }
+          : null
+      }
+      destination={
+        booking.dest_lat != null && booking.dest_lng != null
+          ? { lat: Number(booking.dest_lat), lng: Number(booking.dest_lng), label: booking.dest_label }
+          : null
+      }
+      pickup={
+        booking.pickup_lat != null && booking.pickup_lng != null
+          ? { lat: Number(booking.pickup_lat), lng: Number(booking.pickup_lng), label: booking.pickup_landmark ?? booking.pickup_label ?? undefined }
+          : null
+      }
+      dropoff={
+        booking.dropoff_lat != null && booking.dropoff_lng != null
+          ? { lat: Number(booking.dropoff_lat), lng: Number(booking.dropoff_lng), label: booking.dropoff_landmark ?? booking.dropoff_label ?? undefined }
+          : null
+      }
+      stopovers={booking.stopovers ?? null}
+      distanceKm={booking.sub_leg_distance_km}
+      onOpenFullNav={['accepted', 'started'].includes(booking.status) ? openFullLiveNav : undefined}
+      navButtonLabel="🧭 Open Turn-by-Turn & Live Map"
+      refreshing={refreshing}
+      onRefresh={() => {
+        setRefreshing(true);
+        void loadBooking(true);
+      }}
+      scrollRef={scrollRef}
+    >
+      {/* ── Status Banner ── */}
+      <View style={[styles.statusBanner, { backgroundColor: sm.color + '1A', borderColor: sm.color }]}>
+        <Text style={{ fontSize: 28 }}>{sm.emoji}</Text>
+        <View style={{ flex: 1 }}>
+          <Text style={[styles.statusLabel, { color: sm.color }]}>{sm.label}</Text>
+          {booking.cancelled_at ? (
+            <Text style={[styles.statusSub, { color: c.textSecondary }]}>
+              {booking.cancel_reason ? `Reason: ${booking.cancel_reason}` : 'No reason given'}
+            </Text>
+          ) : null}
         </View>
+      </View>
 
-        <ScrollView
-          ref={scrollRef}
-          contentContainerStyle={styles.scroll}
-          showsVerticalScrollIndicator={false}
-          keyboardShouldPersistTaps="handled"
-          refreshControl={
-            <RefreshControl refreshing={refreshing} onRefresh={() => { setRefreshing(true); loadBooking(true); }} tintColor={c.accent} />
-          }
-        >
-          {/* ── Status Banner ── */}
-          <View style={[styles.statusBanner, { backgroundColor: sm.color + '1A', borderColor: sm.color }]}>
-            <Text style={{ fontSize: 28 }}>{sm.emoji}</Text>
-            <View style={{ flex: 1 }}>
-              <Text style={[styles.statusLabel, { color: sm.color }]}>{sm.label}</Text>
-              {booking.cancelled_at ? (
-                <Text style={[styles.statusSub, { color: c.textSecondary }]}>
-                  {booking.cancel_reason ? `Reason: ${booking.cancel_reason}` : 'No reason given'}
-                </Text>
-              ) : null}
-            </View>
-          </View>
-
-          {/* ── Trip Info ── */}
+      {/* ── Trip Info ── */}
           <View style={[styles.card, { backgroundColor: c.surface, borderColor: c.border }]}>
             <Text style={[styles.cardTitle, { color: c.text }]}>
               {isPassenger ? 'Your Ride Leg' : 'Trip Route'}
@@ -260,6 +282,13 @@ export default function BookingDetailScreen() {
                 <Text style={[styles.routeSubLegText, { color: c.textSecondary }]}>
                   📍 Passenger pickup: <Text style={{ fontWeight: '700', color: c.text }}>{booking.pickup_label}</Text>
                   {'\n'}🏁 Passenger dropoff: <Text style={{ fontWeight: '700', color: c.text }}>{booking.dropoff_label}</Text>
+                </Text>
+              </View>
+            ) : null}
+            {booking.stopovers && booking.stopovers.length > 0 ? (
+              <View style={[styles.routeSubLeg, { backgroundColor: c.inputBg }]}>
+                <Text style={[styles.routeSubLegText, { color: c.textSecondary }]}>
+                  🟡 Stopovers: <Text style={{ fontWeight: '600', color: c.text }}>{booking.stopovers.map((s) => s.label).join(' → ')}</Text>
                 </Text>
               </View>
             ) : null}
@@ -615,10 +644,7 @@ export default function BookingDetailScreen() {
               🛡️ Need help? Report or block this user
             </Text>
           </TouchableOpacity>
-
-        </ScrollView>
-      </KeyboardAvoidingView>
-    </SafeAreaView>
+    </RouteMapLayout>
   );
 }
 
@@ -652,6 +678,11 @@ const styles = StyleSheet.create({
   },
   statusLabel: { fontSize: 16, fontWeight: '700' },
   statusSub: { fontSize: 12, marginTop: 2 },
+
+  mapCard: { borderRadius: 16, borderWidth: 1, overflow: 'hidden' },
+  mapFrame: { height: 210, width: '100%' },
+  mapFooterBtn: { paddingVertical: 11, alignItems: 'center', justifyContent: 'center' },
+  mapFooterBtnText: { color: '#fff', fontSize: 13, fontWeight: '700' },
 
   card: { borderRadius: 16, borderWidth: 1, padding: 16, gap: 8 },
   cardTitle: { fontSize: 15, fontWeight: '700', marginBottom: 4 },

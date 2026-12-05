@@ -8,9 +8,12 @@ import {
   Marker,
   GeoJSONSource,
   Layer,
+  UserLocation,
+  useCurrentPosition,
   type CameraRef,
   type LngLatBounds,
 } from '@maplibre/maplibre-react-native';
+import * as ExpoLocation from 'expo-location';
 import { LiveLocationPoint } from '@/services/api';
 import { env } from '@/constants/env';
 
@@ -18,6 +21,13 @@ export interface RoutePoint {
   lat: number;
   lng: number;
   label?: string;
+}
+
+export interface MapStopover {
+  order?: number;
+  label?: string;
+  lat: number;
+  lng: number;
 }
 
 interface Props {
@@ -30,6 +40,14 @@ interface Props {
   destination?: RoutePoint | null;
   pickup?: RoutePoint | null;
   dropoff?: RoutePoint | null;
+  stopovers?: MapStopover[] | null;
+  navigationMode?: boolean;
+  focusCoord?: { lat: number; lng: number; zoom?: number; pitch?: number } | null;
+  showUserLocation?: boolean;
+  fitRouteSignal?: number;
+  myLocationSignal?: number;
+  androidView?: 'surface' | 'texture';
+  compact?: boolean;
   /** Extra padding so SOS button etc. don't cover the map */
   bottomPadding?: number;
 }
@@ -46,12 +64,30 @@ export default function LiveRideMap({
   destination,
   pickup,
   dropoff,
+  stopovers,
+  navigationMode = false,
+  focusCoord = null,
+  showUserLocation = true,
+  fitRouteSignal = 0,
+  myLocationSignal = 0,
+  androidView = 'texture',
+  compact = false,
   bottomPadding = 0,
 }: Props) {
   const cameraRef = useRef<CameraRef | null>(null);
   const isMountedRef = useRef(true);
   const [mapReady, setMapReady] = useState(false);
+  const [locationGranted, setLocationGranted] = useState(false);
   const hasInitialFitRef = useRef(false);
+  const position = useCurrentPosition({ enabled: showUserLocation && locationGranted });
+
+  useEffect(() => {
+    ExpoLocation.getForegroundPermissionsAsync()
+      .then(({ status }) => {
+        if (isMountedRef.current) setLocationGranted(status === 'granted');
+      })
+      .catch(() => {});
+  }, []);
 
   useEffect(() => {
     isMountedRef.current = true;
@@ -60,6 +96,20 @@ export default function LiveRideMap({
       cameraRef.current = null;
     };
   }, []);
+
+  // Normalized ordered stopovers
+  const validStopovers = useMemo(() => {
+    if (!stopovers || stopovers.length === 0) return [];
+    return [...stopovers]
+      .map((s, idx) => ({
+        order: s.order ?? idx + 1,
+        label: s.label || `Stop ${idx + 1}`,
+        lat: Number(s.lat),
+        lng: Number(s.lng),
+      }))
+      .filter((s) => !isNaN(s.lat) && !isNaN(s.lng))
+      .sort((a, b) => a.order - b.order);
+  }, [stopovers]);
 
   // Parse route into GeoJSON FeatureCollection
   const routeData = useMemo<GeoJSON.FeatureCollection | null>(() => {
@@ -87,7 +137,7 @@ export default function LiveRideMap({
       }
     }
 
-    // Fallback: straight line from origin to destination
+    // Fallback: route line connecting origin → stopovers → destination
     if (origin && destination) {
       return {
         type: 'FeatureCollection',
@@ -99,6 +149,7 @@ export default function LiveRideMap({
               type: 'LineString',
               coordinates: [
                 [origin.lng, origin.lat],
+                ...validStopovers.map((s) => [s.lng, s.lat] as [number, number]),
                 [destination.lng, destination.lat],
               ],
             },
@@ -108,7 +159,7 @@ export default function LiveRideMap({
     }
 
     return null;
-  }, [routeGeoJson, origin, destination]);
+  }, [routeGeoJson, origin, destination, validStopovers]);
 
   // Snapped start coordinate from route line if available, else origin
   const resolvedOriginCoord = useMemo<[number, number] | null>(() => {
@@ -189,6 +240,9 @@ export default function LiveRideMap({
 
     if (resolvedOriginCoord) includePoint(resolvedOriginCoord[0], resolvedOriginCoord[1]);
     if (resolvedDestCoord) includePoint(resolvedDestCoord[0], resolvedDestCoord[1]);
+    for (const st of validStopovers) {
+      includePoint(st.lng, st.lat);
+    }
     if (pickup) includePoint(pickup.lng, pickup.lat);
     if (dropoff) includePoint(dropoff.lng, dropoff.lat);
 
@@ -211,20 +265,80 @@ export default function LiveRideMap({
     }
 
     return [minLng, minLat, maxLng, maxLat];
-  }, [routeData, resolvedOriginCoord, resolvedDestCoord, pickup, dropoff, locations]);
+  }, [routeData, resolvedOriginCoord, resolvedDestCoord, validStopovers, pickup, dropoff, locations]);
 
   // Fit bounds helper
   const fitRouteBounds = useCallback(() => {
     if (!isMountedRef.current || !cameraRef.current || !routeBounds) return;
     try {
-      cameraRef.current.fitBounds(routeBounds, {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const res: any = cameraRef.current.fitBounds(routeBounds, {
         duration: 800,
         padding: { top: 70, bottom: 90, left: 40, right: 40 },
       });
+      if (res && typeof res.catch === 'function') res.catch(() => {});
     } catch {
       // safe fallback
     }
   }, [routeBounds]);
+
+  // Fly to user's GPS position (like Home Screen "◎" button)
+  const flyToMyLocation = useCallback(async () => {
+    if (!isMountedRef.current || !cameraRef.current) return;
+    let lng = position?.coords.longitude;
+    let lat = position?.coords.latitude;
+
+    if (lng == null || lat == null) {
+      try {
+        const perm = await ExpoLocation.requestForegroundPermissionsAsync();
+        if (perm.status === 'granted') {
+          if (isMountedRef.current) setLocationGranted(true);
+          const pos =
+            (await ExpoLocation.getLastKnownPositionAsync()) ??
+            (await ExpoLocation.getCurrentPositionAsync({ accuracy: ExpoLocation.Accuracy.Balanced }));
+          if (pos) {
+            lng = pos.coords.longitude;
+            lat = pos.coords.latitude;
+          }
+        }
+      } catch {
+        // ignore
+      }
+    }
+
+    if (lng == null || lat == null) {
+      const fallback = myLoc ?? vehicleLoc;
+      if (fallback) {
+        lng = fallback.lng;
+        lat = fallback.lat;
+      }
+    }
+
+    if (lng == null || lat == null || !isMountedRef.current || !cameraRef.current) return;
+    try {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const res: any = cameraRef.current.flyTo({
+        center: [lng, lat],
+        duration: 900,
+        zoom: 15.5,
+      });
+      if (res && typeof res.catch === 'function') res.catch(() => {});
+    } catch {
+      // safe fallback
+    }
+  }, [position?.coords.longitude, position?.coords.latitude, myLoc, vehicleLoc]);
+
+  useEffect(() => {
+    if (fitRouteSignal > 0 && mapReady) {
+      fitRouteBounds();
+    }
+  }, [fitRouteSignal, mapReady, fitRouteBounds]);
+
+  useEffect(() => {
+    if (myLocationSignal > 0 && mapReady) {
+      void flyToMyLocation();
+    }
+  }, [myLocationSignal, mapReady, flyToMyLocation]);
 
   // On initial map load: frame the route and starting point
   const handleMapLoaded = useCallback(() => {
@@ -244,6 +358,53 @@ export default function LiveRideMap({
       fitRouteBounds();
     }
   }, [mapReady, routeBounds, fitRouteBounds]);
+
+  // Smooth camera transition for In-App Navigation Mode & stopover focusing
+  useEffect(() => {
+    if (!mapReady || !isMountedRef.current || !cameraRef.current) return;
+
+    if (focusCoord) {
+      try {
+        cameraRef.current.flyTo({
+          center: [focusCoord.lng, focusCoord.lat],
+          zoom: focusCoord.zoom ?? 15.5,
+          pitch: focusCoord.pitch ?? (navigationMode ? 42 : 0),
+          duration: 700,
+        });
+      } catch {
+        // safe fallback
+      }
+      return;
+    }
+
+    if (navigationMode) {
+      const target = vehicleLoc ?? myLoc;
+      if (target) {
+        try {
+          cameraRef.current.easeTo({
+            center: [target.lng, target.lat],
+            zoom: 16,
+            pitch: 42,
+            bearing: target.bearing ?? 0,
+            duration: 650,
+          });
+        } catch {
+          // safe fallback
+        }
+      } else if (resolvedOriginCoord) {
+        try {
+          cameraRef.current.flyTo({
+            center: resolvedOriginCoord,
+            zoom: 15.5,
+            pitch: 40,
+            duration: 700,
+          });
+        } catch {
+          // safe fallback
+        }
+      }
+    }
+  }, [mapReady, navigationMode, focusCoord, vehicleLoc, myLoc, resolvedOriginCoord]);
 
   // Fly to starting point
   const flyToStart = useCallback(() => {
@@ -295,6 +456,12 @@ export default function LiveRideMap({
       <MapLibreMap
         style={styles.map}
         mapStyle={TILE_URL}
+        androidView={androidView}
+        dragPan
+        touchZoom
+        doubleTapZoom
+        touchRotate
+        touchPitch
         onDidFinishLoadingMap={handleMapLoaded}
       >
         <MapLibreCamera
@@ -386,6 +553,22 @@ export default function LiveRideMap({
           </Marker>
         ) : null}
 
+        {/* ── Intermediate Stopover Markers (1, 2, 3...) ── */}
+        {validStopovers.map((st, idx) => (
+          <Marker key={`stopover-${st.order}-${idx}`} lngLat={[st.lng, st.lat]}>
+            <View style={styles.endpointMarker}>
+              <View style={[styles.endpointBadge, styles.stopoverBadge]}>
+                <Text style={styles.endpointText}>{idx + 1}</Text>
+              </View>
+              <View style={[styles.labelBubble, styles.stopoverBubble]}>
+                <Text style={styles.labelText} numberOfLines={1}>
+                  Stop {idx + 1}: {st.label}
+                </Text>
+              </View>
+            </View>
+          </Marker>
+        ))}
+
         {/* ── End / Destination Marker (Clear 'B' badge + label) ── */}
         {resolvedDestCoord ? (
           <Marker key="route-dest" lngLat={resolvedDestCoord}>
@@ -402,6 +585,11 @@ export default function LiveRideMap({
               ) : null}
             </View>
           </Marker>
+        ) : null}
+
+        {/* ── Live Blue User Location Dot (Home Screen style) ── */}
+        {showUserLocation && locationGranted && position ? (
+          <UserLocation animated accuracy heading />
         ) : null}
 
         {/* ── Occupants Live Pins (🚗 for Vehicle, 👤 for Passenger) ── */}
@@ -426,50 +614,65 @@ export default function LiveRideMap({
       </MapLibreMap>
 
       {/* ── Floating Controls Rail (Fit Route, Start Point, Vehicle / Me) ── */}
-      <View style={styles.controlsRail}>
-        {/* Fit full route and all endpoints */}
-        <TouchableOpacity
-          style={styles.controlBtn}
-          onPress={fitRouteBounds}
-          activeOpacity={0.8}
-          accessibilityLabel="Fit entire route"
-        >
-          <Text style={styles.controlBtnIcon}>⛶</Text>
-          <Text style={styles.controlBtnText}>Route</Text>
-        </TouchableOpacity>
-
-        {/* Fly to starting point */}
-        {resolvedOriginCoord ? (
+      {!compact && (
+        <View style={styles.controlsRail}>
+          {/* Fit full route and all endpoints + stopovers */}
           <TouchableOpacity
             style={styles.controlBtn}
-            onPress={flyToStart}
+            onPress={fitRouteBounds}
             activeOpacity={0.8}
-            accessibilityLabel="Center on starting point"
+            accessibilityLabel="Fit entire route"
           >
-            <Text style={[styles.controlBtnIcon, { color: '#10B981' }]}>A</Text>
-            <Text style={styles.controlBtnText}>Start</Text>
+            <Text style={styles.controlBtnIcon}>⛶</Text>
+            <Text style={styles.controlBtnText}>Route</Text>
           </TouchableOpacity>
-        ) : null}
 
-        {/* Fly to vehicle or current user */}
-        {locations.length > 0 ? (
-          <TouchableOpacity
-            style={styles.controlBtn}
-            onPress={flyToActive}
-            activeOpacity={0.8}
-            accessibilityLabel="Center on vehicle"
-          >
-            <Text style={styles.controlBtnIcon}>🚗</Text>
-            <Text style={styles.controlBtnText}>Live</Text>
-          </TouchableOpacity>
-        ) : null}
-      </View>
+          {/* Fly to starting point */}
+          {resolvedOriginCoord ? (
+            <TouchableOpacity
+              style={styles.controlBtn}
+              onPress={flyToStart}
+              activeOpacity={0.8}
+              accessibilityLabel="Center on starting point"
+            >
+              <Text style={[styles.controlBtnIcon, { color: '#10B981' }]}>A</Text>
+              <Text style={styles.controlBtnText}>Start</Text>
+            </TouchableOpacity>
+          ) : null}
+
+          {/* Center on user's current GPS position (Home Screen ◎ button) */}
+          {showUserLocation && (
+            <TouchableOpacity
+              style={styles.controlBtn}
+              onPress={() => void flyToMyLocation()}
+              activeOpacity={0.8}
+              accessibilityLabel="Center on my location"
+            >
+              <Text style={styles.controlBtnIcon}>◎</Text>
+              <Text style={styles.controlBtnText}>My Loc</Text>
+            </TouchableOpacity>
+          )}
+
+          {/* Fly to vehicle or current user */}
+          {locations.length > 0 ? (
+            <TouchableOpacity
+              style={styles.controlBtn}
+              onPress={flyToActive}
+              activeOpacity={0.8}
+              accessibilityLabel="Center on vehicle"
+            >
+              <Text style={styles.controlBtnIcon}>🚗</Text>
+              <Text style={styles.controlBtnText}>Live</Text>
+            </TouchableOpacity>
+          ) : null}
+        </View>
+      )}
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1 },
+  container: { flex: 1, overflow: 'hidden' },
   map: { flex: 1 },
 
   // Route endpoint badges (A / B / P / D)
@@ -513,6 +716,12 @@ const styles = StyleSheet.create({
   },
   destBubble: {
     borderColor: '#EF4444',
+  },
+  stopoverBadge: {
+    backgroundColor: '#F59E0B',
+  },
+  stopoverBubble: {
+    borderColor: '#F59E0B',
   },
   labelText: {
     fontSize: 10,

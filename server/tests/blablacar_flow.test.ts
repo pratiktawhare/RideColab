@@ -44,6 +44,9 @@ beforeAll(async () => {
   const passenger = await getOrCreateUser('passenger@demo.ridecolab.dev', 'Demo Passenger');
   passengerToken = passenger.token;
 
+  // Reset weekly limit for test determinism on shared demo rider
+  await query(`UPDATE users SET weekly_trips_used = 0 WHERE id = $1`, [riderId]);
+
   // Ensure vehicle exists for rider
   const vRes = await query<{ id: string }>(`SELECT id FROM vehicles WHERE user_id = $1 LIMIT 1`, [riderId]);
   if (vRes.rows.length > 0) {
@@ -249,7 +252,107 @@ describe('BlaBlaCar End-to-End Parity Flow', () => {
     expect(bRes.body.data.cash_acknowledged_at).toBeTruthy();
   });
 
+  let liveTripId: string;
+  let liveBookingId: string;
+
+  it('9. En-route pickup mode toggle while driving & loop stopover matching (Zeal College -> Balaji Nagar -> Katraj)', async () => {
+    const departsAt = new Date(Date.now() + 20 * 60_000).toISOString();
+    const createRes = await request(app)
+      .post('/api/v1/trips')
+      .set('Authorization', `Bearer ${riderToken}`)
+      .send({
+        vehicle_id: vehicleId,
+        origin_label: 'Zeal College, Narhe, Pune',
+        origin_lat: 18.4478,
+        origin_lng: 73.8260,
+        dest_label: 'Katraj PMPML Bus Stand, Pune',
+        dest_lat: 18.4575,
+        dest_lng: 73.8677,
+        depart_at: departsAt,
+        seats_total: 2,
+        fare_per_seat: 10,
+        instant_book: true,
+        allow_enroute_pickup: false,
+        stopovers: [
+          { order: 1, label: 'Balaji Nagar, Katraj, Pune', lat: 18.4532267, lng: 73.8583793 },
+        ],
+      });
+
+    expect(createRes.status).toBe(201);
+    liveTripId = createRes.body.data.id;
+
+    // Start ride while in Pre-book Only mode (allow_enroute_pickup=false)
+    const startRes = await request(app)
+      .post(`/api/v1/trips/${liveTripId}/start`)
+      .set('Authorization', `Bearer ${riderToken}`);
+    expect(startRes.status).toBe(200);
+
+    // Search Balaji Nagar -> Katraj: hidden while Pre-book Only
+    const hiddenRes = await request(app)
+      .post('/api/v1/search/rides')
+      .set('Authorization', `Bearer ${passengerToken}`)
+      .send({
+        pickup_lat: 18.4532267,
+        pickup_lng: 73.8583793,
+        dropoff_lat: 18.4575,
+        dropoff_lng: 73.8677,
+        departure_time: new Date().toISOString(),
+        seats: 1,
+      });
+    expect(hiddenRes.status).toBe(200);
+    expect(hiddenRes.body.data.find((m: { trip_id: string }) => m.trip_id === liveTripId)).toBeUndefined();
+
+    // Toggle En-Route Live Pickups ON while already driving (in_progress)
+    const toggleRes = await request(app)
+      .patch(`/api/v1/trips/${liveTripId}`)
+      .set('Authorization', `Bearer ${riderToken}`)
+      .send({ allow_enroute_pickup: true });
+    expect(toggleRes.status).toBe(200);
+    expect(toggleRes.body.data.allow_enroute_pickup).toBe(true);
+
+    // Search Balaji Nagar -> Katraj again: visible now & loop ordering works!
+    const visibleRes = await request(app)
+      .post('/api/v1/search/rides')
+      .set('Authorization', `Bearer ${passengerToken}`)
+      .send({
+        pickup_lat: 18.4532267,
+        pickup_lng: 73.8583793,
+        dropoff_lat: 18.4575,
+        dropoff_lng: 73.8677,
+        departure_time: new Date().toISOString(),
+        seats: 1,
+      });
+    expect(visibleRes.status).toBe(200);
+    const liveMatch = visibleRes.body.data.find((m: { trip_id: string }) => m.trip_id === liveTripId);
+    expect(liveMatch).toBeDefined();
+    expect(liveMatch.trip_status).toBe('in_progress');
+    expect(liveMatch.allow_enroute_pickup).toBe(true);
+
+    // Passenger books a seat mid-route
+    const bookRes = await request(app)
+      .post('/api/v1/bookings')
+      .set('Authorization', `Bearer ${passengerToken}`)
+      .send({
+        trip_id: liveTripId,
+        seats_booked: 1,
+        pickup_label: 'Balaji Nagar, Katraj, Pune',
+        pickup_lat: 18.4532267,
+        pickup_lng: 73.8583793,
+        dropoff_label: 'Katraj PMPML Bus Stand, Pune',
+        dropoff_lat: 18.4575,
+        dropoff_lng: 73.8677,
+      });
+    expect(bookRes.status).toBe(201);
+    liveBookingId = bookRes.body.data.id;
+  });
+
   afterAll(async () => {
+    if (liveBookingId) {
+      await query(`DELETE FROM bookings WHERE id = $1`, [liveBookingId]).catch(() => {});
+    }
+    if (liveTripId) {
+      await query(`DELETE FROM trips WHERE id = $1`, [liveTripId]).catch(() => {});
+    }
     if (bookingId) {
       await query(`DELETE FROM bookings WHERE id = $1`, [bookingId]).catch(() => {});
     }

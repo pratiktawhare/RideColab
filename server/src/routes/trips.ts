@@ -2,7 +2,7 @@ import { Router, Request, Response, NextFunction } from 'express';
 import { z } from 'zod';
 import { authenticate } from '~/middleware/authenticate';
 import { query, withTransaction } from '~/db/pool';
-import { getRoute } from '~/services/routing';
+import { getRoute, getRouteDirections } from '~/services/routing';
 import { calculateFareCap, checkWeeklyLimit, incrementWeeklyTrips, getSuggestedStopovers } from '~/services/trips';
 import { checkPostingSuspended } from '~/services/bookings';
 import { sendPushToUser } from '~/services/notifications';
@@ -48,8 +48,9 @@ const CreateTripSchema = z.object({
   is_women_only:     z.boolean().default(false),
   stopovers:         z.array(StopoverSchema).optional().default([]),
   corridor_radius_m: z.number().int().min(500).max(5000).optional().default(1500),
-  instant_book:      z.boolean().default(false),
-  max_two_in_back:   z.boolean().default(false),
+  instant_book:         z.boolean().default(false),
+  allow_enroute_pickup: z.boolean().default(false),
+  max_two_in_back:      z.boolean().default(false),
   prefs:             PrefsSchema.optional(),
   return_depart_at:  z.string().datetime({ offset: true }).or(z.string().min(1)).optional(),
 }).refine((d) => d.fare_per_seat !== undefined || d.fare_set !== undefined, {
@@ -62,8 +63,9 @@ const UpdateTripSchema = z.object({
   fare_set:        z.number().min(0).optional(),
   fare_per_seat:   z.number().min(0).optional(),
   notes:           z.string().max(500).optional(),
-  instant_book:    z.boolean().optional(),
-  max_two_in_back: z.boolean().optional(),
+  instant_book:         z.boolean().optional(),
+  allow_enroute_pickup: z.boolean().optional(),
+  max_two_in_back:      z.boolean().optional(),
   prefs:           PrefsSchema.optional(),
 }).refine((d) => Object.keys(d).length > 0, { message: 'At least one field required' });
 
@@ -251,14 +253,14 @@ router.post('/', authenticate, async (req: Request, res: Response, next: NextFun
           depart_at, seats_total, seats_available,
           fare_set, fare_per_seat, fare_recommended_low, fare_recommended_high, fare_cap,
           status, community_id, is_recurring, rrule, notes, is_women_only,
-          stopovers, corridor_radius_m, instant_book, max_two_in_back, prefs
+          stopovers, corridor_radius_m, instant_book, allow_enroute_pickup, max_two_in_back, prefs
         ) VALUES (
           $1,$2,$3,$4,$5,$6,$7,$8,
           ST_GeogFromText($9),$10,$11,
           $12,$13,$13,
           $14,$15,$16,$17,$18,
           'open',$19,$20,$21,$22,$23,
-          $24,$25,$26,$27,$28
+          $24,$25,$26,$27,$28,$29
         ) RETURNING id`,
         [
           riderId,
@@ -287,6 +289,7 @@ router.post('/', authenticate, async (req: Request, res: Response, next: NextFun
           JSON.stringify(data.stopovers),
           data.corridor_radius_m,
           data.instant_book,
+          data.allow_enroute_pickup,
           data.max_two_in_back,
           JSON.stringify(prefsObj),
         ],
@@ -312,14 +315,14 @@ router.post('/', authenticate, async (req: Request, res: Response, next: NextFun
             depart_at, seats_total, seats_available,
             fare_set, fare_per_seat, fare_recommended_low, fare_recommended_high, fare_cap,
             status, community_id, is_recurring, rrule, notes, is_women_only,
-            stopovers, corridor_radius_m, instant_book, max_two_in_back, prefs, return_trip_id
+            stopovers, corridor_radius_m, instant_book, allow_enroute_pickup, max_two_in_back, prefs, return_trip_id
           ) VALUES (
             $1,$2,$3,$4,$5,$6,$7,$8,
             ST_GeogFromText($9),$10,$11,
             $12,$13,$13,
             $14,$15,$16,$17,$18,
             'open',$19,$20,$21,$22,$23,
-            $24,$25,$26,$27,$28,$29
+            $24,$25,$26,$27,$28,$29,$30
           ) RETURNING id`,
           [
             riderId,
@@ -348,6 +351,7 @@ router.post('/', authenticate, async (req: Request, res: Response, next: NextFun
             JSON.stringify(reversedStops),
             data.corridor_radius_m,
             data.instant_book,
+            data.allow_enroute_pickup,
             data.max_two_in_back,
             JSON.stringify(prefsObj),
             newTripId,
@@ -506,7 +510,69 @@ router.get('/:id', authenticate, async (req: Request, res: Response, next: NextF
       return;
     }
 
-    res.json({ success: true, data: res2.rows[0] });
+    const tripRow = res2.rows[0] as Record<string, unknown>;
+
+    // If requester is the driver, include passenger bookings for full BlaBlaCar trip management
+    if (tripRow.rider_id === req.user!.sub) {
+      const bRes = await query(
+        `SELECT b.*,
+                t.origin_label, t.dest_label, t.depart_at,
+                u.name AS passenger_name,
+                COALESCE(pts.score, 50) AS passenger_trust
+         FROM bookings b
+         JOIN trips t ON t.id = b.trip_id
+         LEFT JOIN users u ON u.id = b.passenger_id
+         LEFT JOIN trust_scores pts ON pts.user_id = b.passenger_id
+         WHERE b.trip_id = $1
+         ORDER BY b.created_at DESC`,
+        [req.params.id],
+      );
+      tripRow.bookings = bRes.rows;
+    }
+
+    res.json({ success: true, data: tripRow });
+  } catch (err) {
+    next(err);
+  }
+});
+
+/**
+ * GET /trips/:id/directions — In-app turn-by-turn navigation & leg summary across stopovers
+ */
+router.get('/:id/directions', authenticate, async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const tripRes = await query<{
+      origin_label: string;
+      origin_lat: number;
+      origin_lng: number;
+      dest_label: string;
+      dest_lat: number;
+      dest_lng: number;
+      stopovers: Array<{ order?: number; label?: string; lat: number; lng: number }>;
+    }>(
+      `SELECT origin_label, origin_lat, origin_lng, dest_label, dest_lat, dest_lng,
+              COALESCE(stopovers, '[]'::jsonb) AS stopovers
+       FROM trips WHERE id = $1`,
+      [req.params.id],
+    );
+
+    if (tripRes.rows.length === 0) {
+      res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'Trip not found' } });
+      return;
+    }
+
+    const t = tripRes.rows[0]!;
+    const directions = await getRouteDirections(
+      Number(t.origin_lat),
+      Number(t.origin_lng),
+      Number(t.dest_lat),
+      Number(t.dest_lng),
+      t.stopovers ?? [],
+      t.origin_label,
+      t.dest_label,
+    );
+
+    res.json({ success: true, data: directions });
   } catch (err) {
     next(err);
   }
@@ -656,14 +722,6 @@ router.patch('/:id', authenticate, async (req: Request, res: Response, next: Nex
       return;
     }
 
-    if (trip.status !== 'open') {
-      res.status(409).json({
-        success: false,
-        error: { code: 'TRIP_NOT_EDITABLE', message: `Trip cannot be edited in status: ${trip.status}` },
-      });
-      return;
-    }
-
     const parsed = UpdateTripSchema.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({
@@ -678,6 +736,16 @@ router.patch('/:id', authenticate, async (req: Request, res: Response, next: Nex
     }
 
     const updates = parsed.data;
+    const isLiveModeToggleOnly =
+      Object.keys(updates).length === 1 && updates.allow_enroute_pickup !== undefined;
+
+    if (trip.status !== 'open' && !(trip.status === 'in_progress' && isLiveModeToggleOnly)) {
+      res.status(409).json({
+        success: false,
+        error: { code: 'TRIP_NOT_EDITABLE', message: `Trip cannot be edited in status: ${trip.status}` },
+      });
+      return;
+    }
 
     // Re-verify fare cap if fare or seats_total changes
     const newSeats = updates.seats_total ?? Number(trip.seats_total);
@@ -734,6 +802,10 @@ router.patch('/:id', authenticate, async (req: Request, res: Response, next: Nex
       setClauses.push(`instant_book = $${idx++}`);
       params.push(updates.instant_book);
     }
+    if (updates.allow_enroute_pickup !== undefined) {
+      setClauses.push(`allow_enroute_pickup = $${idx++}`);
+      params.push(updates.allow_enroute_pickup);
+    }
     if (updates.max_two_in_back !== undefined) {
       setClauses.push(`max_two_in_back = $${idx++}`);
       params.push(updates.max_two_in_back);
@@ -782,8 +854,38 @@ router.delete('/:id', authenticate, async (req: Request, res: Response, next: Ne
       return;
     }
 
-    await query(`UPDATE trips SET status = 'cancelled' WHERE id = $1`, [req.params['id'] ?? '']);
-    res.json({ success: true, data: { message: 'Trip cancelled successfully' } });
+    const bodyReason = (req.body as { reason?: string } | undefined)?.reason;
+    const cancelReason = bodyReason?.trim() || 'Cancelled by driver';
+
+    const cancelledBookings = await withTransaction(async (client) => {
+      await client.query(
+        `UPDATE trips SET status = 'cancelled', updated_at = NOW() WHERE id = $1`,
+        [req.params['id'] ?? ''],
+      );
+
+      const bRes = await client.query<{ id: string; passenger_id: string }>(
+        `UPDATE bookings
+         SET status = 'cancelled', cancelled_at = NOW(), cancel_reason = $2, updated_at = NOW()
+         WHERE trip_id = $1 AND status IN ('pending', 'accepted')
+         RETURNING id, passenger_id`,
+        [req.params['id'] ?? '', cancelReason],
+      );
+      return bRes.rows;
+    });
+
+    for (const b of cancelledBookings) {
+      sendPushToUser(
+        b.passenger_id,
+        '🚫 Ride Cancelled by Driver',
+        `Your booked ride was cancelled (${cancelReason}). Search for another ride anytime.`,
+        { bookingId: b.id, screen: 'booking-detail' },
+      ).catch(() => {});
+    }
+
+    res.json({
+      success: true,
+      data: { message: 'Trip cancelled successfully', cancelled_bookings: cancelledBookings.length },
+    });
   } catch (err) {
     next(err);
   }

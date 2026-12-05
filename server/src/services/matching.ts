@@ -8,6 +8,7 @@
 import fs from 'fs';
 import path from 'path';
 import { query } from '~/db/pool';
+import { getLocations } from '~/services/live';
 import { logger } from '~/utils/logger';
 
 // ── Weight file hot-reload ────────────────────────────────────────────────────
@@ -90,6 +91,11 @@ export interface MatchResult {
   departure_time: string;
   origin_label: string;
   destination_label: string;
+  origin_lat?: number;
+  origin_lng?: number;
+  dest_lat?: number;
+  dest_lng?: number;
+  route_geojson?: string | null;
   seats_available: number;
   seats_total: number;
   fare_set: number | null;
@@ -104,6 +110,8 @@ export interface MatchResult {
   relative_time_badge: string;
   is_women_only: boolean;
   instant_book: boolean;
+  allow_enroute_pickup: boolean;
+  trip_status: 'open' | 'in_progress';
   max_two_in_back: boolean;
   prefs: TripPreferences;
   vehicle_type: string;
@@ -128,98 +136,131 @@ export interface MatchResult {
 
 // ── PostGIS SQL filter ────────────────────────────────────────────────────────
 const SEARCH_SQL = `
+WITH candidates AS (
+  SELECT
+    t.id                  AS trip_id,
+    t.rider_id,
+    t.status              AS trip_status,
+    COALESCE(t.allow_enroute_pickup, false) AS allow_enroute_pickup,
+    u.name                AS rider_name,
+    COALESCE(ts.score, 50)::numeric AS trust_score,
+    COALESCE(ts.avg_rating, 0)::numeric AS rider_avg_rating,
+    COALESCE(ts.total_trips, 0)::int AS rider_total_trips,
+    t.depart_at           AS departure_time,
+    t.origin_label,
+    t.origin_lat,
+    t.origin_lng,
+    t.dest_label          AS destination_label,
+    t.dest_lat,
+    t.dest_lng,
+    ST_AsGeoJSON(t.route) AS route_geojson,
+    t.seats_available,
+    t.seats_total,
+    t.fare_set,
+    t.fare_per_seat,
+    t.fare_cap,
+    t.distance_m,
+    t.duration_s,
+    t.is_women_only,
+    COALESCE(t.instant_book, false) AS instant_book,
+    COALESCE(t.max_two_in_back, false) AS max_two_in_back,
+    COALESCE(t.prefs, '{"chat":"friendly","smoking":false,"pets":false,"music":true,"luggage":"medium","spare_helmet":false}'::jsonb) AS prefs,
+    t.community_id,
+    t.notes,
+    COALESCE(t.stopovers, '[]'::jsonb) AS stopovers,
+    vc.type               AS vehicle_type,
+    vc.make               AS vehicle_make,
+    vc.model              AS vehicle_model,
+    v.plate_number        AS registration_suffix,
+    LEAST(0.999, GREATEST(0.0,
+      ST_LineLocatePoint(t.route::geometry, ST_SetSRID(ST_MakePoint($2, $1), 4326))
+    )) AS pickup_frac,
+    ST_LineSubstring(
+      t.route::geometry,
+      LEAST(0.999, GREATEST(0.0, ST_LineLocatePoint(t.route::geometry, ST_SetSRID(ST_MakePoint($2, $1), 4326)))),
+      1.0
+    ) AS tail_geom,
+    ST_ClosestPoint(t.route::geometry, ST_SetSRID(ST_MakePoint($2, $1), 4326)) AS pickup_snap_geom
+  FROM trips t
+  JOIN users  u  ON t.rider_id   = u.id
+  LEFT JOIN trust_scores ts ON ts.user_id = u.id
+  JOIN vehicles  v  ON t.vehicle_id = v.id
+  JOIN vehicle_catalog vc ON v.catalog_id = vc.id
+  WHERE (
+      t.status = 'open'
+      OR (t.status = 'in_progress' AND COALESCE(t.allow_enroute_pickup, false) = true)
+    )
+    AND t.route IS NOT NULL
+    AND t.seats_available > 0
+    AND t.seats_available >= $5
+    -- pickup within corridor
+    AND ST_DWithin(
+          t.route,
+          ST_SetSRID(ST_MakePoint($2, $1), 4326)::geography,
+          $6
+        )
+    -- departure window (live en-route rides remain visible for up to 4 hours after start)
+    AND (
+      t.depart_at BETWEEN $7 AND $8
+      OR (
+        t.status = 'in_progress'
+        AND COALESCE(t.allow_enroute_pickup, false) = true
+        AND COALESCE(t.started_at, t.depart_at) >= NOW() - INTERVAL '4 hours'
+      )
+    )
+    -- optional filters
+    AND ($9::uuid IS NULL OR t.community_id = $9::uuid)
+    AND ($10 = false OR t.is_women_only = true)
+    AND ($11::text IS NULL OR vc.type = $11::text)
+    -- block filter: exclude riders blocked by or who blocked the passenger
+    AND ($12::uuid IS NULL OR t.rider_id NOT IN (
+      SELECT blocked_id FROM blocked_users WHERE blocker_id = $12::uuid
+      UNION
+      SELECT blocker_id FROM blocked_users WHERE blocked_id = $12::uuid
+    ))
+    AND ($13 = false OR COALESCE(t.instant_book, false) = true)
+)
 SELECT
-  t.id                  AS trip_id,
-  t.rider_id,
-  u.name                AS rider_name,
-  COALESCE(ts.score, 50)::numeric AS trust_score,
-  COALESCE(ts.avg_rating, 0)::numeric AS rider_avg_rating,
-  COALESCE(ts.total_trips, 0)::int AS rider_total_trips,
-  t.depart_at           AS departure_time,
-  t.origin_label,
-  t.dest_label          AS destination_label,
-  t.seats_available,
-  t.seats_total,
-  t.fare_set,
-  t.fare_per_seat,
-  t.fare_cap,
-  t.distance_m,
-  t.duration_s,
-  t.is_women_only,
-  COALESCE(t.instant_book, false) AS instant_book,
-  COALESCE(t.max_two_in_back, false) AS max_two_in_back,
-  COALESCE(t.prefs, '{"chat":"friendly","smoking":false,"pets":false,"music":true,"luggage":"medium","spare_helmet":false}'::jsonb) AS prefs,
-  t.community_id,
-  t.notes,
-  COALESCE(t.stopovers, '[]'::jsonb) AS stopovers,
-  vc.type               AS vehicle_type,
-  vc.make               AS vehicle_make,
-  vc.model              AS vehicle_model,
-  v.plate_number        AS registration_suffix,
-  -- route overlap fraction: how much of the trip corridor is shared with passenger
-  GREATEST(0.05, LEAST(1.0,
-    ST_LineLocatePoint(t.route::geometry, ST_SetSRID(ST_MakePoint($4, $3), 4326))
-      - ST_LineLocatePoint(t.route::geometry, ST_SetSRID(ST_MakePoint($2, $1), 4326))
-  )) AS raw_overlap,
-  -- smart pickup: nearest point on route to passenger pickup
-  ST_Y(ST_ClosestPoint(t.route::geometry, ST_SetSRID(ST_MakePoint($2, $1), 4326))) AS pickup_snap_lat,
-  ST_X(ST_ClosestPoint(t.route::geometry, ST_SetSRID(ST_MakePoint($2, $1), 4326))) AS pickup_snap_lng,
-  -- detour proxy: distance from snapped pickup to actual passenger pickup (in metres)
+  c.trip_id, c.rider_id, c.trip_status, c.allow_enroute_pickup,
+  c.rider_name, c.trust_score, c.rider_avg_rating, c.rider_total_trips,
+  c.departure_time, c.origin_label, c.origin_lat, c.origin_lng,
+  c.destination_label, c.dest_lat, c.dest_lng, c.route_geojson,
+  c.seats_available, c.seats_total, c.fare_set, c.fare_per_seat, c.fare_cap,
+  c.distance_m, c.duration_s, c.is_women_only, c.instant_book, c.max_two_in_back,
+  c.prefs, c.community_id, c.notes, c.stopovers,
+  c.vehicle_type, c.vehicle_make, c.vehicle_model, c.registration_suffix,
+  c.pickup_frac,
+  ST_Y(c.pickup_snap_geom) AS pickup_snap_lat,
+  ST_X(c.pickup_snap_geom) AS pickup_snap_lng,
   ST_Distance(
-    ST_ClosestPoint(t.route::geometry, ST_SetSRID(ST_MakePoint($2, $1), 4326))::geography,
+    c.pickup_snap_geom::geography,
     ST_SetSRID(ST_MakePoint($2, $1), 4326)::geography
   ) AS pickup_detour_m,
-  -- smart dropoff: nearest point on route to passenger dropoff
-  ST_Y(ST_ClosestPoint(t.route::geometry, ST_SetSRID(ST_MakePoint($4, $3), 4326))) AS dropoff_snap_lat,
-  ST_X(ST_ClosestPoint(t.route::geometry, ST_SetSRID(ST_MakePoint($4, $3), 4326))) AS dropoff_snap_lng,
+  ST_Y(ST_ClosestPoint(c.tail_geom, ST_SetSRID(ST_MakePoint($4, $3), 4326))) AS dropoff_snap_lat,
+  ST_X(ST_ClosestPoint(c.tail_geom, ST_SetSRID(ST_MakePoint($4, $3), 4326))) AS dropoff_snap_lng,
   ST_Distance(
-    ST_ClosestPoint(t.route::geometry, ST_SetSRID(ST_MakePoint($4, $3), 4326))::geography,
+    ST_ClosestPoint(c.tail_geom, ST_SetSRID(ST_MakePoint($4, $3), 4326))::geography,
     ST_SetSRID(ST_MakePoint($4, $3), 4326)::geography
   ) AS dropoff_detour_m,
-  -- sub-leg distance in km
+  GREATEST(0.05, LEAST(1.0,
+    (1.0 - c.pickup_frac) * ST_LineLocatePoint(c.tail_geom, ST_SetSRID(ST_MakePoint($4, $3), 4326))
+  )) AS raw_overlap,
   ROUND((
     GREATEST(0.05,
-      ST_LineLocatePoint(t.route::geometry, ST_SetSRID(ST_MakePoint($4, $3), 4326))
-      - ST_LineLocatePoint(t.route::geometry, ST_SetSRID(ST_MakePoint($2, $1), 4326))
-    ) * t.distance_m / 1000.0
+      (1.0 - c.pickup_frac) * ST_LineLocatePoint(c.tail_geom, ST_SetSRID(ST_MakePoint($4, $3), 4326))
+    ) * c.distance_m / 1000.0
   )::numeric, 1) AS sub_leg_distance_km
-FROM trips t
-JOIN users  u  ON t.rider_id   = u.id
-LEFT JOIN trust_scores ts ON ts.user_id = u.id
-JOIN vehicles  v  ON t.vehicle_id = v.id
-JOIN vehicle_catalog vc ON v.catalog_id = vc.id
-WHERE t.status = 'open'
-  AND t.seats_available > 0
-  AND t.seats_available >= $5
-  -- pickup within corridor
-  AND ST_DWithin(
-        t.route,
-        ST_SetSRID(ST_MakePoint($2, $1), 4326)::geography,
-        $6
-      )
-  -- dropoff within corridor
-  AND ST_DWithin(
-        t.route,
-        ST_SetSRID(ST_MakePoint($4, $3), 4326)::geography,
-        $6
-      )
-  -- pickup must come before dropoff along route
-  AND ST_LineLocatePoint(t.route::geometry, ST_SetSRID(ST_MakePoint($2, $1), 4326))
-      < ST_LineLocatePoint(t.route::geometry, ST_SetSRID(ST_MakePoint($4, $3), 4326))
-  -- departure window
-  AND t.depart_at BETWEEN $7 AND $8
-  -- optional filters
-  AND ($9::uuid IS NULL OR t.community_id = $9::uuid)
-  AND ($10 = false OR t.is_women_only = true)
-  AND ($11::text IS NULL OR vc.type = $11::text)
-  -- block filter: exclude riders blocked by or who blocked the passenger
-  AND ($12::uuid IS NULL OR t.rider_id NOT IN (
-    SELECT blocked_id FROM blocked_users WHERE blocker_id = $12::uuid
-    UNION
-    SELECT blocker_id FROM blocked_users WHERE blocked_id = $12::uuid
-  ))
-  AND ($13 = false OR COALESCE(t.instant_book, false) = true)
-ORDER BY t.depart_at
+FROM candidates c
+WHERE ST_DWithin(
+    c.tail_geom::geography,
+    ST_SetSRID(ST_MakePoint($4, $3), 4326)::geography,
+    $6
+  )
+  AND ST_Distance(
+    c.pickup_snap_geom::geography,
+    ST_ClosestPoint(c.tail_geom, ST_SetSRID(ST_MakePoint($4, $3), 4326))::geography
+  ) > 100
+ORDER BY c.departure_time
 LIMIT 50
 `;
 
@@ -303,8 +344,34 @@ export async function searchRides(params: SearchParams): Promise<MatchResult[]> 
 
   const weights = currentWeights();
 
-  const results = await Promise.all(
-    result.rows.map(async (row) => {
+  const rawMatches = await Promise.all(
+    result.rows.map(async (row): Promise<MatchResult | null> => {
+      const tripId = row.trip_id as string;
+      const tripStatus = (row.trip_status as 'open' | 'in_progress') ?? 'open';
+      const pickupFrac = Number(row.pickup_frac) || 0;
+
+      // For already-started (in_progress) rides: if live GPS shows driver already passed pickup by > 800m, skip
+      if (tripStatus === 'in_progress') {
+        try {
+          const liveLocs = await getLocations(tripId);
+          const driverLoc = liveLocs.find((l) => l.userId === (row.rider_id as string)) ?? liveLocs[0];
+          if (driverLoc) {
+            const locRes = await query<{ driver_frac: number }>(
+              `SELECT ST_LineLocatePoint(route::geometry, ST_SetSRID(ST_MakePoint($2, $1), 4326)) AS driver_frac
+               FROM trips WHERE id = $3`,
+              [driverLoc.lat, driverLoc.lng, tripId],
+            );
+            const driverFrac = Number(locRes.rows[0]?.driver_frac ?? 0);
+            const passedMeters = (driverFrac - pickupFrac) * (Number(row.distance_m) || 0);
+            if (passedMeters > 800) {
+              return null;
+            }
+          }
+        } catch {
+          // If live GPS check unavailable, keep trip eligible
+        }
+      }
+
       const snapLat: number = Number(row.pickup_snap_lat);
       const snapLng: number = Number(row.pickup_snap_lng);
       const dropSnapLat: number = Number(row.dropoff_snap_lat);
@@ -375,6 +442,11 @@ export async function searchRides(params: SearchParams): Promise<MatchResult[]> 
         departure_time:       tripDepart.toISOString(),
         origin_label:         row.origin_label as string,
         destination_label:    row.destination_label as string,
+        origin_lat:           row.origin_lat != null ? Number(row.origin_lat) : undefined,
+        origin_lng:           row.origin_lng != null ? Number(row.origin_lng) : undefined,
+        dest_lat:             row.dest_lat != null ? Number(row.dest_lat) : undefined,
+        dest_lng:             row.dest_lng != null ? Number(row.dest_lng) : undefined,
+        route_geojson:        (row.route_geojson as string | null) ?? null,
         seats_available:      Number(row.seats_available),
         seats_total:          seatsTotal,
         fare_set:             row.fare_set != null ? Number(row.fare_set) : null,
@@ -386,9 +458,14 @@ export async function searchRides(params: SearchParams): Promise<MatchResult[]> 
         total_distance_km:    Math.round(((Number(row.distance_m) || 0) / 1000) * 10) / 10,
         duration_mins:        Math.round((Number(row.duration_s) || 0) / 60),
         walking_distance_m:   walkingM,
-        relative_time_badge:  getRelativeTimeBadge(tripDepart, departure_time),
+        relative_time_badge:
+          row.trip_status === 'in_progress'
+            ? '🟢 Live · On the move'
+            : getRelativeTimeBadge(tripDepart, departure_time),
         is_women_only:        Boolean(row.is_women_only),
         instant_book:         Boolean(row.instant_book),
+        allow_enroute_pickup: Boolean(row.allow_enroute_pickup),
+        trip_status:          (row.trip_status as 'open' | 'in_progress') ?? 'open',
         max_two_in_back:      Boolean(row.max_two_in_back),
         prefs:                { ...defaultPrefs, ...rawPrefs },
         vehicle_type:         row.vehicle_type as string,
@@ -420,5 +497,6 @@ export async function searchRides(params: SearchParams): Promise<MatchResult[]> 
     }),
   );
 
+  const results = rawMatches.filter((m): m is MatchResult => m !== null);
   return results.sort((a, b) => b.score - a.score);
 }

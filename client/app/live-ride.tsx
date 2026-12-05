@@ -22,7 +22,7 @@ import {
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import * as Location from 'expo-location';
 import { useAuthStore } from '@/store/authStore';
-import { bookingApi, liveApi, tripsApi, LiveLocationPoint } from '@/services/api';
+import { bookingApi, liveApi, tripsApi, LiveLocationPoint, RouteDirections } from '@/services/api';
 import type { Booking } from '@/services/api';
 import {
   connectSocket,
@@ -46,9 +46,10 @@ const LiveRideMap =
 // ─────────────────────────────────────────────────────────────
 
 export default function LiveRideScreen() {
-  const params = useLocalSearchParams<{ bookingId?: string; tripId?: string }>();
+  const params = useLocalSearchParams<{ bookingId?: string; tripId?: string; mode?: string }>();
   const bookingIdParam = params.bookingId;
   const tripIdParam = params.tripId;
+  const initialNavMode = params.mode === 'navigate';
 
   const router = useRouter();
   const { user, accessToken } = useAuthStore();
@@ -74,11 +75,16 @@ export default function LiveRideScreen() {
   const [safeArrivalLoading, setSafeArrivalLoading] = useState(false);
   const [safeArrivalDone, setSafeArrivalDone] = useState(false);
 
-  // ── Ride Polishing additions ─────────────────────────────
+  // ── Ride Polishing & In-App Navigation additions ─────────
   const [otpModalVisible, setOtpModalVisible] = useState(false);
   const [boardingOtpInput, setBoardingOtpInput] = useState('');
   const [otpVerifying, setOtpVerifying] = useState(false);
   const [completeLoading, setCompleteLoading] = useState(false);
+  const [navigationMode, setNavigationMode] = useState(initialNavMode);
+  const [directions, setDirections] = useState<RouteDirections | null>(null);
+  const [navLoading, setNavLoading] = useState(false);
+  const [stepIdx, setStepIdx] = useState(0);
+  const [focusCoord, setFocusCoord] = useState<{ lat: number; lng: number; zoom?: number; pitch?: number } | null>(null);
 
   const isMountedRef = useRef(true);
   const tripIdRef = useRef<string | null>(null);
@@ -95,6 +101,14 @@ export default function LiveRideScreen() {
           if (existingLocs.length > 0) {
             setLocations(existingLocs);
           }
+        })
+        .catch(() => {});
+
+      tripsApi
+        .directions(targetTripId)
+        .then((dir) => {
+          if (!isMountedRef.current || !dir) return;
+          setDirections(dir);
         })
         .catch(() => {});
 
@@ -186,6 +200,7 @@ export default function LiveRideScreen() {
             cancelled_at: null,
             cancel_reason: null,
             stopovers: t.stopovers,
+            allow_enroute_pickup: t.allow_enroute_pickup,
           };
 
           setBooking(tripAsBooking);
@@ -472,33 +487,49 @@ export default function LiveRideScreen() {
     }
   }, [booking]);
 
-  // ── 1-Tap Turn-by-Turn Navigation (Rider) ─────────────────
-  const handleNavigate = useCallback(() => {
+  // ── In-App Turn-by-Turn Route & Navigation (stays inside RideColab) ──
+  const handleNavigate = useCallback(async () => {
     if (!booking) return;
-    const targetLat = !booking.boarded_at && booking.pickup_lat != null ? booking.pickup_lat : booking.dest_lat;
-    const targetLng = !booking.boarded_at && booking.pickup_lng != null ? booking.pickup_lng : booking.dest_lng;
-    if (targetLat == null || targetLng == null) return;
 
-    const label = encodeURIComponent(
-      !booking.boarded_at && booking.pickup_landmark
-        ? booking.pickup_landmark
-        : booking.dest_label || 'Destination',
-    );
-    const dest = `${targetLat},${targetLng}`;
-    const geoUrl = `geo:${dest}?q=${dest}(${label})`;
-    const osmUrl = `https://www.openstreetmap.org/directions?engine=fossgis_osrm_car&route=${booking.origin_lat}%2C${booking.origin_lng}%3B${targetLat}%2C${targetLng}`;
+    if (navigationMode) {
+      setNavigationMode(false);
+      setFocusCoord(null);
+      return;
+    }
 
-    if (Platform.OS === 'android') {
-      Linking.canOpenURL(geoUrl)
-        .then((supported) => {
-          if (supported) return Linking.openURL(geoUrl);
-          return Linking.openURL(osmUrl);
-        })
-        .catch(() => Linking.openURL(osmUrl));
-    } else if (Platform.OS === 'ios') {
-      Linking.openURL(`maps://?daddr=${dest}&q=${label}`).catch(() => Linking.openURL(osmUrl));
-    } else {
-      Linking.openURL(osmUrl).catch(() => Alert.alert('Error', 'Could not open navigation.'));
+    setFocusCoord(null);
+    setNavigationMode(true);
+
+    if (!directions && booking.trip_id) {
+      setNavLoading(true);
+      try {
+        const dir = await tripsApi.directions(booking.trip_id);
+        if (isMountedRef.current) {
+          setDirections(dir);
+          setStepIdx(0);
+        }
+      } catch {
+        // Fallback: map still highlights origin -> stopovers -> dest waypoints
+      } finally {
+        if (isMountedRef.current) setNavLoading(false);
+      }
+    }
+  }, [booking, navigationMode, directions]);
+
+  const [togglingLiveMode, setTogglingLiveMode] = useState(false);
+
+  // ── Toggle En-Route Live Pickups while driving ─────────────
+  const handleToggleEnRoute = useCallback(async () => {
+    if (!booking?.trip_id) return;
+    const nextVal = !booking.allow_enroute_pickup;
+    setTogglingLiveMode(true);
+    try {
+      await tripsApi.update(booking.trip_id, { allow_enroute_pickup: nextVal });
+      setBooking((prev) => (prev ? { ...prev, allow_enroute_pickup: nextVal } : null));
+    } catch (err) {
+      Alert.alert('Error', (err as Error).message ?? 'Could not update pickup mode');
+    } finally {
+      setTogglingLiveMode(false);
     }
   }, [booking]);
 
@@ -673,15 +704,123 @@ export default function LiveRideScreen() {
             {!isRider && booking.rider_name ? ` • Rider: ${booking.rider_name}` : ''}
           </Text>
         </View>
-        {isRider && (
-          <TouchableOpacity
-            style={[styles.navHeaderBtn, { backgroundColor: c.accent }]}
-            onPress={handleNavigate}
-          >
-            <Text style={styles.navHeaderBtnText}>🗺️ Nav</Text>
-          </TouchableOpacity>
-        )}
+        <TouchableOpacity
+          style={[
+            styles.navHeaderBtn,
+            { backgroundColor: navigationMode ? '#EF4444' : c.accent },
+          ]}
+          onPress={handleNavigate}
+        >
+          <Text style={styles.navHeaderBtnText}>
+            {navigationMode ? '✕ Exit Nav' : '🧭 Route Nav'}
+          </Text>
+        </TouchableOpacity>
       </View>
+
+      {/* ── Driver Live En-Route Pickup Mode Toggle Banner ── */}
+      {isRider && !isCompleted && (
+        <TouchableOpacity
+          style={[
+            styles.enrouteBanner,
+            {
+              backgroundColor: booking.allow_enroute_pickup ? '#DCFCE7' : '#F3F4F6',
+              borderBottomColor: booking.allow_enroute_pickup ? '#86EFAC' : '#E5E7EB',
+            },
+          ]}
+          onPress={handleToggleEnRoute}
+          disabled={togglingLiveMode}
+          activeOpacity={0.85}
+        >
+          <Text
+            style={[
+              styles.enrouteBannerText,
+              { color: booking.allow_enroute_pickup ? '#166534' : '#374151' },
+            ]}
+          >
+            {togglingLiveMode
+              ? '⏳ Updating pickup visibility…'
+              : booking.allow_enroute_pickup
+                ? '🟢 Live En-Route Pickups ON (commuters at stops ahead can book) · Tap to pause'
+                : '🔒 Pre-book Only (hidden from public search) · Tap to allow en-route pickups'}
+          </Text>
+        </TouchableOpacity>
+      )}
+
+      {/* ── In-App Turn-by-Turn Navigation HUD (when Nav active) ── */}
+      {navigationMode && (
+        <View style={[styles.navHud, { backgroundColor: '#0F1B33' }]}>
+          {navLoading ? (
+            <View style={styles.navHudRow}>
+              <ActivityIndicator size="small" color="#34D399" />
+              <Text style={styles.navHudTitle}>Calculating turn-by-turn route across stops…</Text>
+            </View>
+          ) : directions && directions.steps.length > 0 ? (
+            (() => {
+              const safeIdx = Math.min(stepIdx, directions.steps.length - 1);
+              const curStep = directions.steps[safeIdx]!;
+              const distLabel =
+                curStep.distance_m >= 1000
+                  ? `${(curStep.distance_m / 1000).toFixed(1)} km`
+                  : `${curStep.distance_m} m`;
+              const totalKm = (directions.distance_m / 1000).toFixed(1);
+              const totalMins = Math.max(1, Math.round(directions.duration_s / 60));
+
+              return (
+                <View style={{ gap: 6 }}>
+                  <View style={styles.navHudRow}>
+                    <View style={styles.navTurnBadge}>
+                      <Text style={{ fontSize: 18 }}>🧭</Text>
+                    </View>
+                    <View style={{ flex: 1 }}>
+                      <Text style={styles.navHudDist}>
+                        {distLabel} · Step {safeIdx + 1}/{directions.steps.length}
+                      </Text>
+                      <Text style={styles.navHudTitle} numberOfLines={2}>
+                        {curStep.instruction}
+                      </Text>
+                    </View>
+                    <View style={styles.navStepControls}>
+                      <TouchableOpacity
+                        style={[styles.navStepBtn, { opacity: safeIdx > 0 ? 1 : 0.35 }]}
+                        disabled={safeIdx <= 0}
+                        onPress={() => {
+                          const next = Math.max(0, safeIdx - 1);
+                          setStepIdx(next);
+                          const st = directions.steps[next];
+                          if (st) setFocusCoord({ lat: st.lat, lng: st.lng, zoom: 16.5, pitch: 45 });
+                        }}
+                      >
+                        <Text style={styles.navStepBtnText}>‹</Text>
+                      </TouchableOpacity>
+                      <TouchableOpacity
+                        style={[styles.navStepBtn, { opacity: safeIdx < directions.steps.length - 1 ? 1 : 0.35 }]}
+                        disabled={safeIdx >= directions.steps.length - 1}
+                        onPress={() => {
+                          const next = Math.min(directions.steps.length - 1, safeIdx + 1);
+                          setStepIdx(next);
+                          const st = directions.steps[next];
+                          if (st) setFocusCoord({ lat: st.lat, lng: st.lng, zoom: 16.5, pitch: 45 });
+                        }}
+                      >
+                        <Text style={styles.navStepBtnText}>›</Text>
+                      </TouchableOpacity>
+                    </View>
+                  </View>
+                  <Text style={styles.navTotalMeta}>
+                    Total trip: {totalKm} km · ~{totalMins} mins · {(booking.stopovers?.length ?? 0)} stopover(s)
+                  </Text>
+                </View>
+              );
+            })()
+          ) : (
+            <View style={styles.navHudRow}>
+              <Text style={styles.navHudTitle}>
+                🧭 In-App Route View · {booking.origin_label} → {booking.dest_label}
+              </Text>
+            </View>
+          )}
+        </View>
+      )}
 
       {/* ── Alert banners ── */}
       {deviationM !== null ? (
@@ -704,18 +843,65 @@ export default function LiveRideScreen() {
           myUserId={user?.id ?? ''}
           riderId={booking.rider_id}
           isRider={isRider}
-          routeGeoJson={booking.route_geojson}
+          routeGeoJson={
+            directions?.geojson
+              ? JSON.stringify(directions.geojson)
+              : booking.route_geojson
+          }
           origin={primaryOrigin}
           destination={primaryDestination}
           pickup={passengerPickup}
           dropoff={passengerDropoff}
+          stopovers={booking.stopovers ?? null}
+          navigationMode={navigationMode}
+          focusCoord={focusCoord}
           bottomPadding={0}
         />
-        {locations.length === 0 ? (
+        {locations.length === 0 && !navigationMode ? (
           <View style={styles.noLocationOverlay}>
             <Text style={styles.noLocationText}>📍 Waiting for live location…</Text>
           </View>
         ) : null}
+      </View>
+
+      {/* ── Interactive Route Waypoints Bar (Start → Stopovers → End) ── */}
+      <View style={[styles.waypointsBar, { backgroundColor: c.surface, borderTopColor: c.border }]}>
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.waypointsScroll}>
+          {tripOrigin && (
+            <TouchableOpacity
+              style={[styles.waypointChip, { backgroundColor: '#DCFCE7', borderColor: '#22C55E' }]}
+              onPress={() => setFocusCoord({ lat: tripOrigin.lat, lng: tripOrigin.lng, zoom: 15, pitch: navigationMode ? 40 : 0 })}
+            >
+              <Text style={[styles.waypointChipText, { color: '#166534' }]} numberOfLines={1}>
+                A · {tripOrigin.label?.split(',')[0]}
+              </Text>
+            </TouchableOpacity>
+          )}
+          {(booking.stopovers ?? [])
+            .slice()
+            .sort((a, b) => (a.order ?? 0) - (b.order ?? 0))
+            .map((st, idx) => (
+              <TouchableOpacity
+                key={`wp-${st.order}-${idx}`}
+                style={[styles.waypointChip, { backgroundColor: '#FEF3C7', borderColor: '#F59E0B' }]}
+                onPress={() => setFocusCoord({ lat: Number(st.lat), lng: Number(st.lng), zoom: 15.5, pitch: navigationMode ? 40 : 0 })}
+              >
+                <Text style={[styles.waypointChipText, { color: '#92400E' }]} numberOfLines={1}>
+                  {idx + 1} · {st.label.split(',')[0]}
+                </Text>
+              </TouchableOpacity>
+            ))}
+          {tripDestination && (
+            <TouchableOpacity
+              style={[styles.waypointChip, { backgroundColor: '#FEE2E2', borderColor: '#EF4444' }]}
+              onPress={() => setFocusCoord({ lat: tripDestination.lat, lng: tripDestination.lng, zoom: 15, pitch: navigationMode ? 40 : 0 })}
+            >
+              <Text style={[styles.waypointChipText, { color: '#991B1B' }]} numberOfLines={1}>
+                B · {tripDestination.label?.split(',')[0]}
+              </Text>
+            </TouchableOpacity>
+          )}
+        </ScrollView>
       </View>
 
       {/* ── Passenger Boarding Pass Card ── */}
@@ -846,15 +1032,15 @@ export default function LiveRideScreen() {
             </TouchableOpacity>
           )}
 
-          {/* Rider: 1-tap Turn-by-Turn Navigation */}
-          {isRider && (
-            <TouchableOpacity
-              style={[styles.actionBtn, { backgroundColor: c.primary }]}
-              onPress={handleNavigate}
-            >
-              <Text style={styles.actionBtnText}>🗺️ Navigate</Text>
-            </TouchableOpacity>
-          )}
+          {/* Route / Turn-by-Turn Navigation (in-app) */}
+          <TouchableOpacity
+            style={[styles.actionBtn, { backgroundColor: navigationMode ? '#0F1B33' : c.primary }]}
+            onPress={handleNavigate}
+          >
+            <Text style={styles.actionBtnText}>
+              {navigationMode ? '⛶ Overview' : '🧭 Navigate'}
+            </Text>
+          </TouchableOpacity>
 
           {/* Rider: Complete ride */}
           {isRider && (booking.status === 'started' || booking.id.startsWith('trip-')) && (
@@ -1045,6 +1231,48 @@ const styles = StyleSheet.create({
     paddingHorizontal: 16,
   },
   alertText: { color: '#fff', fontSize: 13, fontWeight: '600', textAlign: 'center' },
+
+  enrouteBanner: {
+    paddingVertical: 7,
+    paddingHorizontal: 12,
+    borderBottomWidth: 1,
+    alignItems: 'center',
+  },
+  enrouteBannerText: {
+    fontSize: 11,
+    fontWeight: '700',
+    textAlign: 'center',
+  },
+
+  navHud: {
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    borderBottomWidth: 1,
+    borderBottomColor: 'rgba(255,255,255,0.12)',
+  },
+  navHudRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  navTurnBadge: {
+    width: 36, height: 36, borderRadius: 18,
+    backgroundColor: '#0E9384', alignItems: 'center', justifyContent: 'center',
+  },
+  navHudDist: { color: '#34D399', fontSize: 11, fontWeight: '800', textTransform: 'uppercase' },
+  navHudTitle: { color: '#ffffff', fontSize: 14, fontWeight: '700', marginTop: 1 },
+  navTotalMeta: { color: '#9CA3AF', fontSize: 11, fontWeight: '600' },
+  navStepControls: { flexDirection: 'row', gap: 6 },
+  navStepBtn: {
+    width: 32, height: 32, borderRadius: 16,
+    backgroundColor: 'rgba(255,255,255,0.14)',
+    alignItems: 'center', justifyContent: 'center',
+  },
+  navStepBtnText: { color: '#ffffff', fontSize: 18, fontWeight: '800' },
+
+  waypointsBar: { borderTopWidth: 1, paddingVertical: 8 },
+  waypointsScroll: { paddingHorizontal: 12, gap: 8, alignItems: 'center' },
+  waypointChip: {
+    borderWidth: 1, borderRadius: 14, paddingHorizontal: 10, paddingVertical: 5,
+    maxWidth: 150,
+  },
+  waypointChipText: { fontSize: 11, fontWeight: '700' },
 
   mapContainer: { flex: 1, position: 'relative' },
   noLocationOverlay: {
