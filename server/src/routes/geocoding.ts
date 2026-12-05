@@ -1,6 +1,6 @@
 import { Router, Request, Response, NextFunction } from 'express';
 import { z } from 'zod';
-import { geocodeSearch, getAllLandmarks } from '~/services/geocoding';
+import { geocodeSearch, getAllLandmarks, reverseGeocode } from '~/services/geocoding';
 import { authenticate } from '~/middleware/authenticate';
 
 const router = Router();
@@ -67,6 +67,34 @@ router.get(
 
       const results = await geocodeSearch(parsed.data.q);
       res.json({ success: true, data: results });
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+/**
+ * GET /geocoding/reverse?lat=...&lng=...
+ */
+router.get(
+  '/reverse',
+  authenticate,
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const schema = z.object({
+        lat: z.coerce.number().min(-90).max(90),
+        lng: z.coerce.number().min(-180).max(180),
+      });
+      const parsed = schema.safeParse(req.query);
+      if (!parsed.success) {
+        res.status(400).json({
+          success: false,
+          error: { code: 'VALIDATION_ERROR', message: 'Invalid coordinates' },
+        });
+        return;
+      }
+      const result = await reverseGeocode(parsed.data.lat, parsed.data.lng);
+      res.json({ success: true, data: result });
     } catch (err) {
       next(err);
     }

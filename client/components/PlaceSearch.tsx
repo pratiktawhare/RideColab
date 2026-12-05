@@ -111,7 +111,15 @@ export function PlaceSearch({ label, value, onSelect, dotColor = '🟢' }: Props
       const lat = pos.coords.latitude;
       const lng = pos.coords.longitude;
 
-      // Try reverse geocoding via landmarks first or fallback label
+      // Live reverse geocoding so exact street/area appears instead of raw coords
+      try {
+        const reversed = await geocodingApi.reverse(lat, lng);
+        handleSelect(reversed);
+        return;
+      } catch {
+        // fallback below
+      }
+
       const res: GeoResult = {
         label: `Current Location (${lat.toFixed(4)}, ${lng.toFixed(4)})`,
         lat,
@@ -251,30 +259,36 @@ export function PlaceSearch({ label, value, onSelect, dotColor = '🟢' }: Props
               </View>
             </TouchableOpacity>
 
-            {/* 2. Live Search Results (when typing) */}
-            {results.length > 0 && (
+            {/* 2. Live Search Results (when typing >= 2 chars) */}
+            {query.trim().length >= 2 && results.length > 0 && (
               <View style={styles.section}>
-                <Text style={[styles.sectionHeading, { color: c.textSecondary }]}>Search Results</Text>
-                {results.map((item, idx) => (
-                  <TouchableOpacity
-                    key={`${item.lat},${item.lng}-${item.label}-${idx}`}
-                    style={[styles.resultItem, { backgroundColor: c.surface, borderColor: c.border }]}
-                    onPress={() => handleSelect(item)}
-                    activeOpacity={0.7}
-                  >
-                    <View style={[styles.iconCircle, { backgroundColor: item.source === 'landmark' ? c.accentMuted : c.inputBg }]}>
-                      <Text style={styles.resultIcon}>{item.source === 'landmark' ? '🏛️' : '📍'}</Text>
-                    </View>
-                    <View style={styles.itemTextCol}>
-                      <Text style={[styles.itemTitle, { color: c.text }]} numberOfLines={1}>
-                        {item.label}
-                      </Text>
-                      <Text style={[styles.itemSubtitle, { color: c.textMuted }]}>
-                        {item.source === 'landmark' ? '⭐ Pune Verified Landmark' : 'Pune, Maharashtra'}
-                      </Text>
-                    </View>
-                  </TouchableOpacity>
-                ))}
+                <Text style={[styles.sectionHeading, { color: c.textSecondary }]}>Exact Search Results</Text>
+                {results.map((item, idx) => {
+                  const commaIdx = item.label.indexOf(',');
+                  const primaryName = commaIdx > 0 ? item.label.slice(0, commaIdx).trim() : item.label;
+                  const secondaryAddr = commaIdx > 0 ? item.label.slice(commaIdx + 1).trim() : 'Pune, Maharashtra';
+
+                  return (
+                    <TouchableOpacity
+                      key={`${item.lat},${item.lng}-${item.label}-${idx}`}
+                      style={[styles.resultItem, { backgroundColor: c.surface, borderColor: c.border }]}
+                      onPress={() => handleSelect(item)}
+                      activeOpacity={0.7}
+                    >
+                      <View style={[styles.iconCircle, { backgroundColor: c.inputBg }]}>
+                        <Text style={styles.resultIcon}>📍</Text>
+                      </View>
+                      <View style={styles.itemTextCol}>
+                        <Text style={[styles.itemTitle, { color: c.text }]} numberOfLines={1}>
+                          {primaryName}
+                        </Text>
+                        <Text style={[styles.itemSubtitle, { color: c.textMuted }]} numberOfLines={1}>
+                          {secondaryAddr}
+                        </Text>
+                      </View>
+                    </TouchableOpacity>
+                  );
+                })}
               </View>
             )}
 
@@ -282,17 +296,17 @@ export function PlaceSearch({ label, value, onSelect, dotColor = '🟢' }: Props
             {query.trim().length >= 2 && !loading && results.length === 0 && (
               <View style={[styles.emptyBox, { backgroundColor: c.surface, borderColor: c.border }]}>
                 <Text style={{ fontSize: 32 }}>🔍</Text>
-                <Text style={[styles.emptyTitle, { color: c.text }]}>No places found</Text>
+                <Text style={[styles.emptyTitle, { color: c.text }]}>No exact place found</Text>
                 <Text style={[styles.emptySubtitle, { color: c.textMuted }]}>
-                  Try typing a major Pune landmark like "Hinjewadi", "Kothrud", or "Viman Nagar"
+                  Try adding area or city name (e.g. "Narhe Pune" or "FC Road Pune")
                 </Text>
               </View>
             )}
 
-            {/* 4. Popular Places in Pune (shown when query is short/empty) */}
-            {results.length === 0 && (
+            {/* 4. Quick Shortcuts in Pune (ONLY shown when query is empty/<2 chars) */}
+            {query.trim().length < 2 && (
               <View style={styles.section}>
-                <Text style={[styles.sectionHeading, { color: c.textSecondary }]}>Popular Locations in Pune</Text>
+                <Text style={[styles.sectionHeading, { color: c.textSecondary }]}>Quick Shortcuts in Pune</Text>
                 {PUNE_POPULAR_PLACES.map((place, idx) => (
                   <TouchableOpacity
                     key={`${place.name}-${idx}`}

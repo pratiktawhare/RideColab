@@ -161,7 +161,7 @@ export interface GeoResult {
   label: string;
   lat: number;
   lng: number;
-  source: 'landmark' | 'cache' | 'ors';
+  source: 'landmark' | 'cache' | 'ors' | 'photon' | 'nominatim';
 }
 
 export const geocodingApi = {
@@ -170,6 +170,8 @@ export const geocodingApi = {
     const params = new URLSearchParams({ q }).toString();
     return request<GeoResult[]>(`/geocoding/search?${params}`);
   },
+  reverse: (lat: number, lng: number) =>
+    request<GeoResult>(`/geocoding/reverse?lat=${lat}&lng=${lng}`),
 };
 
 // ─── Trips endpoints ──────────────────────────────────────────

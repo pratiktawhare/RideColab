@@ -76,7 +76,7 @@ describe('GET /api/v1/geocoding/search', () => {
     expect(res.body.error.code).toBe('VALIDATION_ERROR');
   });
 
-  it('returns Hinjewadi from landmarks (0 ORS calls)', async () => {
+  it('returns exact live search results for Hinjewadi', async () => {
     const res = await request(app)
       .get('/api/v1/geocoding/search?q=Hinjewadi')
       .set('Authorization', `Bearer ${accessToken}`);
@@ -84,26 +84,38 @@ describe('GET /api/v1/geocoding/search', () => {
     expect(res.body.success).toBe(true);
     expect(res.body.data.length).toBeGreaterThan(0);
     const first = res.body.data[0];
-    expect(first.source).toBe('landmark'); // Must NOT hit ORS
+    expect(['ors', 'photon', 'nominatim', 'cache', 'landmark']).toContain(first.source);
     expect(first.label).toMatch(/Hinjewadi/i);
     expect(first.lat).toBeCloseTo(18.59, 1);
     expect(first.lng).toBeCloseTo(73.73, 1);
   });
 
-  it('returns Kothrud from landmarks', async () => {
+  it('returns exact live results for non-seeded streets like FC Road Pune', async () => {
     const res = await request(app)
-      .get('/api/v1/geocoding/search?q=Kothrud')
+      .get('/api/v1/geocoding/search?q=FC%20Road%20Pune')
       .set('Authorization', `Bearer ${accessToken}`);
     expect(res.status).toBe(200);
-    expect(res.body.data[0].source).toBe('landmark');
+    expect(res.body.success).toBe(true);
+    expect(res.body.data.length).toBeGreaterThan(0);
+    expect(['ors', 'photon', 'nominatim', 'cache']).toContain(res.body.data[0].source);
   });
 
-  it('returns Pune Railway Station from landmarks', async () => {
+  it('returns exact results for Pune Railway Station', async () => {
     const res = await request(app)
-      .get('/api/v1/geocoding/search?q=Pune Railway')
+      .get('/api/v1/geocoding/search?q=Pune%20Railway%20Station')
       .set('Authorization', `Bearer ${accessToken}`);
     expect(res.status).toBe(200);
-    expect(res.body.data[0].source).toBe('landmark');
+    expect(res.body.data.length).toBeGreaterThan(0);
+    expect(['ors', 'photon', 'nominatim', 'cache', 'landmark']).toContain(res.body.data[0].source);
+  });
+
+  it('reverse geocodes coordinates to readable place label', async () => {
+    const res = await request(app)
+      .get('/api/v1/geocoding/reverse?lat=18.4488&lng=73.8250')
+      .set('Authorization', `Bearer ${accessToken}`);
+    expect(res.status).toBe(200);
+    expect(res.body.success).toBe(true);
+    expect(res.body.data.label).toBeTruthy();
   });
 });
 
