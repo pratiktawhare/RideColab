@@ -50,7 +50,11 @@ router.get(
   authenticate,
   async (req: Request, res: Response, next: NextFunction) => {
     try {
-      const schema = z.object({ q: z.string().min(2, 'Query must be at least 2 characters') });
+      const schema = z.object({
+        q: z.string().min(2, 'Query must be at least 2 characters'),
+        lat: z.coerce.number().min(-90).max(90).optional(),
+        lng: z.coerce.number().min(-180).max(180).optional(),
+      });
       const parsed = schema.safeParse(req.query);
 
       if (!parsed.success) {
@@ -65,7 +69,7 @@ router.get(
         return;
       }
 
-      const results = await geocodeSearch(parsed.data.q);
+      const results = await geocodeSearch(parsed.data.q, parsed.data.lat, parsed.data.lng);
       res.json({ success: true, data: results });
     } catch (err) {
       next(err);

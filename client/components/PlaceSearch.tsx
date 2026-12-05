@@ -12,7 +12,20 @@ import * as Location from 'expo-location';
 import { useThemeStore } from '@/store/themeStore';
 import { geocodingApi, GeoResult } from '@/services/api';
 
-const DEBOUNCE_MS = 350;
+const DEBOUNCE_MS = 300;
+
+function getCategoryIcon(category?: string, title?: string): string {
+  const c = (category ?? '').toLowerCase();
+  const t = (title ?? '').toLowerCase();
+  if (/bus|pmpml|msrtc|depot/.test(c) || /\b(bus stand|bus stop|pmpml|msrtc|depot)\b/.test(t)) return '🚌';
+  if (/railway|station|subway|metro|halt/.test(c) || /\b(railway|metro station)\b/.test(t)) return '🚆';
+  if (/airport|aerodrome/.test(c) || /\bairport\b/.test(t)) return '✈️';
+  if (/college|university|school/.test(c) || /\b(college|university|institute|campus|school)\b/.test(t)) return '🎓';
+  if (/hospital|clinic|doctors/.test(c) || /\b(hospital|clinic)\b/.test(t)) return '🏥';
+  if (/mall|marketplace|supermarket/.test(c) || /\bmall\b/.test(t)) return '🛍️';
+  if (/road|highway|residential|primary|secondary|tertiary|trunk/.test(c)) return '🛣️';
+  return '📍';
+}
 
 interface PuneQuickPlace {
   name: string;
@@ -53,12 +66,32 @@ export function PlaceSearch({ label, value, onSelect, dotColor = '🟢' }: Props
   const [results, setResults] = useState<GeoResult[]>([]);
   const [loading, setLoading] = useState(false);
   const [locating, setLocating] = useState(false);
+  const [userCoords, setUserCoords] = useState<{ lat: number; lng: number } | undefined>(undefined);
   const debounceRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
   // Sync external value
   useEffect(() => {
     setQuery(value);
   }, [value]);
+
+  // Silently fetch last-known GPS position if already permitted, for accurate distance biasing
+  useEffect(() => {
+    if (!modalVisible || userCoords) return;
+    let active = true;
+    (async () => {
+      try {
+        const perm = await Location.getForegroundPermissionsAsync();
+        if (perm.status !== 'granted') return;
+        const pos = await Location.getLastKnownPositionAsync();
+        if (active && pos) {
+          setUserCoords({ lat: pos.coords.latitude, lng: pos.coords.longitude });
+        }
+      } catch {
+        // Fallback to server's Pune center bias
+      }
+    })();
+    return () => { active = false; };
+  }, [modalVisible, userCoords]);
 
   const search = useCallback(async (q: string) => {
     if (q.trim().length < 2) {
@@ -67,11 +100,11 @@ export function PlaceSearch({ label, value, onSelect, dotColor = '🟢' }: Props
     }
     setLoading(true);
     try {
-      const res = await geocodingApi.search(q);
-      // Deduplicate results
+      const res = await geocodingApi.search(q, userCoords);
+      // Backend handles Pune-first ranking & dedup; lightly guard exact duplicates
       const seen = new Set<string>();
       const unique = res.filter((item) => {
-        const k = `${item.label.toLowerCase()}|${item.lat.toFixed(4)}|${item.lng.toFixed(4)}`;
+        const k = `${(item.title ?? item.label).toLowerCase()}|${item.lat.toFixed(3)}|${item.lng.toFixed(3)}`;
         if (seen.has(k)) return false;
         seen.add(k);
         return true;
@@ -82,7 +115,7 @@ export function PlaceSearch({ label, value, onSelect, dotColor = '🟢' }: Props
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [userCoords]);
 
   const handleQueryChange = (text: string) => {
     setQuery(text);
@@ -265,27 +298,39 @@ export function PlaceSearch({ label, value, onSelect, dotColor = '🟢' }: Props
                 <Text style={[styles.sectionHeading, { color: c.textSecondary }]}>Exact Search Results</Text>
                 {results.map((item, idx) => {
                   const commaIdx = item.label.indexOf(',');
-                  const primaryName = commaIdx > 0 ? item.label.slice(0, commaIdx).trim() : item.label;
-                  const secondaryAddr = commaIdx > 0 ? item.label.slice(commaIdx + 1).trim() : 'Pune, Maharashtra';
+                  const primaryName = item.title ?? (commaIdx > 0 ? item.label.slice(0, commaIdx).trim() : item.label);
+                  const secondaryAddr = item.subtitle ?? (commaIdx > 0 ? item.label.slice(commaIdx + 1).trim() : 'Pune, Maharashtra');
+                  const icon = getCategoryIcon(item.category, primaryName);
+                  const distText =
+                    typeof item.distance_km === 'number'
+                      ? item.distance_km < 1
+                        ? `${Math.round(item.distance_km * 1000)} m`
+                        : `${item.distance_km.toFixed(1)} km`
+                      : null;
 
                   return (
                     <TouchableOpacity
-                      key={`${item.lat},${item.lng}-${item.label}-${idx}`}
+                      key={`${item.lat},${item.lng}-${primaryName}-${idx}`}
                       style={[styles.resultItem, { backgroundColor: c.surface, borderColor: c.border }]}
                       onPress={() => handleSelect(item)}
                       activeOpacity={0.7}
                     >
                       <View style={[styles.iconCircle, { backgroundColor: c.inputBg }]}>
-                        <Text style={styles.resultIcon}>📍</Text>
+                        <Text style={styles.resultIcon}>{icon}</Text>
                       </View>
                       <View style={styles.itemTextCol}>
                         <Text style={[styles.itemTitle, { color: c.text }]} numberOfLines={1}>
                           {primaryName}
                         </Text>
-                        <Text style={[styles.itemSubtitle, { color: c.textMuted }]} numberOfLines={1}>
+                        <Text style={[styles.itemSubtitle, { color: c.textMuted }]} numberOfLines={2}>
                           {secondaryAddr}
                         </Text>
                       </View>
+                      {distText && (
+                        <View style={[styles.distanceBadge, { backgroundColor: c.inputBg }]}>
+                          <Text style={[styles.distanceText, { color: c.textSecondary }]}>{distText}</Text>
+                        </View>
+                      )}
                     </TouchableOpacity>
                   );
                 })}
@@ -401,7 +446,12 @@ const styles = StyleSheet.create({
   resultIcon: { fontSize: 16 },
   itemTextCol: { flex: 1 },
   itemTitle: { fontSize: 15, fontWeight: '600' },
-  itemSubtitle: { fontSize: 12, marginTop: 2 },
+  itemSubtitle: { fontSize: 12, marginTop: 2, lineHeight: 17 },
+  distanceBadge: {
+    paddingHorizontal: 8, paddingVertical: 4,
+    borderRadius: 8, alignSelf: 'center',
+  },
+  distanceText: { fontSize: 11, fontWeight: '600' },
 
   emptyBox: {
     borderRadius: 16, padding: 24, borderWidth: 1,

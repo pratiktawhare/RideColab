@@ -159,6 +159,10 @@ export const fareApi = {
 // ─── Geocoding endpoints ──────────────────────────────────────
 export interface GeoResult {
   label: string;
+  title?: string;
+  subtitle?: string;
+  category?: string;
+  distance_km?: number;
   lat: number;
   lng: number;
   source: 'landmark' | 'cache' | 'ors' | 'photon' | 'nominatim';
@@ -166,9 +170,13 @@ export interface GeoResult {
 
 export const geocodingApi = {
   landmarks: () => request<GeoResult[]>('/geocoding/landmarks'),
-  search: (q: string) => {
-    const params = new URLSearchParams({ q }).toString();
-    return request<GeoResult[]>(`/geocoding/search?${params}`);
+  search: (q: string, coords?: { lat: number; lng: number }) => {
+    const params = new URLSearchParams({ q });
+    if (coords) {
+      params.set('lat', String(coords.lat));
+      params.set('lng', String(coords.lng));
+    }
+    return request<GeoResult[]>(`/geocoding/search?${params.toString()}`);
   },
   reverse: (lat: number, lng: number) =>
     request<GeoResult>(`/geocoding/reverse?lat=${lat}&lng=${lng}`),
