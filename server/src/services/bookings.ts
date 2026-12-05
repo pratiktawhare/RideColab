@@ -28,6 +28,7 @@ export interface BookingRow {
   sub_leg_distance_km?: number | null;
   boarding_otp?: string | null;
   boarded_at?: string | null;
+  cash_acknowledged_at?: string | null;
   fare_share: number | null;
   ride_code: string | null;
   created_at: string;
@@ -44,11 +45,16 @@ export interface BookingRow {
   dest_lng?: number;
   route_geojson?: string | null;
   depart_at: string;
+  trip_status?: string;
+  instant_book?: boolean;
+  max_two_in_back?: boolean;
+  prefs?: Record<string, unknown>;
   rider_name: string;
   rider_upi?: string | null;
   rider_trust: number;
   passenger_name?: string;
   passenger_trust?: number;
+  vehicle_type?: string;
   vehicle_make: string;
   vehicle_model: string;
   plate_number: string;
@@ -92,7 +98,10 @@ export async function createBooking(
       status: string;
       seats_available: number;
       fare_set: number;
+      fare_per_seat: number | null;
+      fare_cap: number;
       seats_total: number;
+      instant_book: boolean;
       origin_label: string;
       origin_lat: number;
       origin_lng: number;
@@ -101,7 +110,8 @@ export async function createBooking(
       dest_lng: number;
     }>(
       `SELECT t.id, t.rider_id, t.status, t.seats_available, t.fare_set,
-              t.seats_total, t.origin_label, t.origin_lat, t.origin_lng,
+              t.fare_per_seat, t.fare_cap, t.seats_total, COALESCE(t.instant_book, false) AS instant_book,
+              t.origin_label, t.origin_lat, t.origin_lng,
               t.dest_label, t.dest_lat, t.dest_lng
        FROM trips t
        WHERE t.id = $1 FOR UPDATE`,
@@ -139,11 +149,22 @@ export async function createBooking(
       });
     }
 
-    // Compute fare share: pro-rata if provided, otherwise standard full trip share
-    const fullTripShare = +(trip.fare_set / (1 + opts.seatsBooked)).toFixed(2);
+    // Compute fare share: pro-rata if provided, strictly capped by The Money Rule
+    const seatsTotal = Math.max(1, Number(trip.seats_total) || 1);
+    const hasPerSeatPricing = trip.fare_per_seat != null;
+    const perSeatCap = hasPerSeatPricing
+      ? Number(trip.fare_cap) / seatsTotal
+      : Number(trip.fare_cap) / (1 + opts.seatsBooked);
+    const maxCapTotal = +(perSeatCap * opts.seatsBooked).toFixed(2);
+    const fullTripShare = hasPerSeatPricing
+      ? +(Number(trip.fare_per_seat) * opts.seatsBooked).toFixed(2)
+      : +(Number(trip.fare_set) / (1 + opts.seatsBooked)).toFixed(2);
+
     const fareShare = opts.fareShare != null
-      ? Math.min(opts.fareShare, fullTripShare)
-      : fullTripShare;
+      ? Math.max(1, Math.min(opts.fareShare, maxCapTotal, fullTripShare))
+      : Math.min(fullTripShare, maxCapTotal);
+
+    const initialStatus: BookingStatus = trip.instant_book ? 'accepted' : 'pending';
 
     // Fallback to trip's origin / destination if passenger did not provide custom coordinates
     const pickupLabel = opts.pickupLabel ?? trip.origin_label;
@@ -161,10 +182,10 @@ export async function createBooking(
           dropoff_label, dropoff_lat, dropoff_lng,
           fare_share, pickup_landmark, dropoff_landmark,
           walking_distance_m, sub_leg_distance_km)
-       VALUES ($1, $2, 'pending', $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
        RETURNING id`,
       [
-        tripId, passengerId, opts.seatsBooked,
+        tripId, passengerId, initialStatus, opts.seatsBooked,
         pickupLabel, pickupLat, pickupLng,
         dropoffLabel, dropoffLat, dropoffLng,
         fareShare,
@@ -183,13 +204,15 @@ export async function createBooking(
       [opts.seatsBooked, tripId],
     );
 
-    logger.info({ bookingId, tripId, passengerId }, 'Booking created');
+    logger.info({ bookingId, tripId, passengerId, initialStatus }, 'Booking created');
 
     // Notify rider
     sendPushToUser(
       trip.rider_id,
-      '🎫 New booking request',
-      `A passenger wants to join your ride to ${trip.dest_label}`,
+      trip.instant_book ? '⚡ Instant booking confirmed!' : '🎫 New booking request',
+      trip.instant_book
+        ? `A passenger booked ${opts.seatsBooked} seat(s) on your ride to ${trip.dest_label}.`
+        : `A passenger wants to join your ride to ${trip.dest_label}`,
       { bookingId, screen: 'booking-detail' },
     ).catch(() => {});
 
@@ -210,6 +233,10 @@ export async function getBookingById(
             t.rider_id,
             t.origin_label, t.dest_label, t.depart_at,
             t.origin_lat, t.origin_lng, t.dest_lat, t.dest_lng,
+            t.status AS trip_status,
+            COALESCE(t.instant_book, false) AS instant_book,
+            COALESCE(t.max_two_in_back, false) AS max_two_in_back,
+            COALESCE(t.prefs, '{}'::jsonb) AS prefs,
             COALESCE(t.stopovers, '[]'::jsonb) AS stopovers,
             ST_AsGeoJSON(t.route) AS route_geojson,
             u.name AS rider_name,
@@ -217,7 +244,7 @@ export async function getBookingById(
             COALESCE(ts.score, 50) AS rider_trust,
             p.name AS passenger_name,
             COALESCE(pts.score, 50) AS passenger_trust,
-            vc.make AS vehicle_make, vc.model AS vehicle_model, v.plate_number
+            vc.type AS vehicle_type, vc.make AS vehicle_make, vc.model AS vehicle_model, v.plate_number
      FROM bookings b
      JOIN trips t ON t.id = b.trip_id
      JOIN users u ON u.id = t.rider_id
@@ -240,6 +267,10 @@ export async function getMyBookings(userId: string): Promise<BookingRow[]> {
             t.rider_id,
             t.origin_label, t.dest_label, t.depart_at,
             t.origin_lat, t.origin_lng, t.dest_lat, t.dest_lng,
+            t.status AS trip_status,
+            COALESCE(t.instant_book, false) AS instant_book,
+            COALESCE(t.max_two_in_back, false) AS max_two_in_back,
+            COALESCE(t.prefs, '{}'::jsonb) AS prefs,
             COALESCE(t.stopovers, '[]'::jsonb) AS stopovers,
             ST_AsGeoJSON(t.route) AS route_geojson,
             u.name AS rider_name,
@@ -247,7 +278,7 @@ export async function getMyBookings(userId: string): Promise<BookingRow[]> {
             COALESCE(ts.score, 50) AS rider_trust,
             p.name AS passenger_name,
             COALESCE(pts.score, 50) AS passenger_trust,
-            vc.make AS vehicle_make, vc.model AS vehicle_model, v.plate_number
+            vc.type AS vehicle_type, vc.make AS vehicle_make, vc.model AS vehicle_model, v.plate_number
      FROM bookings b
      JOIN trips t ON t.id = b.trip_id
      JOIN users u ON u.id = t.rider_id
@@ -271,12 +302,13 @@ export async function verifyBoardingOtp(
 ): Promise<{ success: boolean; message: string; bookedAt: string }> {
   const res = await query<{
     id: string;
+    trip_id: string;
     rider_id: string;
     status: string;
     boarding_otp: string;
     passenger_id: string;
   }>(
-    `SELECT b.id, t.rider_id, b.status, b.boarding_otp, b.passenger_id
+    `SELECT b.id, b.trip_id, t.rider_id, b.status, b.boarding_otp, b.passenger_id
      FROM bookings b
      JOIN trips t ON b.trip_id = t.id
      WHERE b.id = $1`,
@@ -301,21 +333,57 @@ export async function verifyBoardingOtp(
   }
 
   const updated = await query<{ boarded_at: Date }>(
-    `UPDATE bookings SET boarded_at = NOW() WHERE id = $1 RETURNING boarded_at`,
+    `UPDATE bookings
+     SET boarded_at = COALESCE(boarded_at, NOW()),
+         status = 'started',
+         started_at = COALESCE(started_at, NOW()),
+         updated_at = NOW()
+     WHERE id = $1
+     RETURNING boarded_at`,
     [bookingId],
+  );
+
+  // Ensure parent trip is also marked in_progress when passenger boards
+  await query(
+    `UPDATE trips
+     SET status = 'in_progress', started_at = COALESCE(started_at, NOW()), updated_at = NOW()
+     WHERE id = $1 AND status IN ('open', 'full')`,
+    [b.trip_id],
   );
 
   sendPushToUser(
     b.passenger_id,
-    '🚗 Boarding Confirmed',
-    'Your boarding has been confirmed by the rider. Have a safe journey!',
+    '🚗 Boarding Confirmed & Ride Started',
+    'Your boarding has been verified by the driver. Have a safe journey!',
     { bookingId, screen: 'live-ride' },
   ).catch(() => {});
 
   return {
     success: true,
-    message: 'Boarding verified successfully',
+    message: 'Boarding verified & ride started',
     bookedAt: updated.rows[0]?.boarded_at?.toISOString() ?? new Date().toISOString(),
+  };
+}
+
+// ── Acknowledge direct cash settlement (informational) ────────
+export async function acknowledgeCashSettlement(bookingId: string, userId: string): Promise<{ acknowledged_at: string }> {
+  const res = await query<{ cash_acknowledged_at: Date }>(
+    `UPDATE bookings b
+     SET cash_acknowledged_at = COALESCE(b.cash_acknowledged_at, NOW()), updated_at = NOW()
+     FROM trips t
+     WHERE b.id = $1 AND b.trip_id = t.id
+       AND (b.passenger_id = $2 OR t.rider_id = $2)
+       AND b.status IN ('started', 'completed')
+     RETURNING b.cash_acknowledged_at`,
+    [bookingId, userId],
+  );
+
+  if (res.rows.length === 0) {
+    throw Object.assign(new Error('Active or completed booking not found'), { code: 'BOOKING_NOT_FOUND', status: 404 });
+  }
+
+  return {
+    acknowledged_at: res.rows[0]!.cash_acknowledged_at.toISOString(),
   };
 }
 

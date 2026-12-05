@@ -5,7 +5,7 @@
 import React, { useState, useCallback, useEffect } from 'react';
 import {
   View, Text, ScrollView, StyleSheet,
-  TouchableOpacity, Switch, ActivityIndicator, Alert,
+  TouchableOpacity, Switch, ActivityIndicator,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
@@ -13,7 +13,7 @@ import { useThemeStore } from '@/store/themeStore';
 import { useTripsStore } from '@/store/tripsStore';
 import { PlaceSearch } from '@/components/PlaceSearch';
 import { AppButton } from '@/components/AppButton';
-import { searchApi, bookingApi, GeoResult, MatchResult } from '@/services/api';
+import { searchApi, GeoResult, MatchResult } from '@/services/api';
 
 // ── Match result card ─────────────────────────────────────────────────────────
 function RideMatchCard({
@@ -108,6 +108,16 @@ function RideMatchCard({
         <View style={[styles.chip, { backgroundColor: c.background }]}>
           <Text style={[styles.chipText, { color: c.textSecondary }]}>💺 {match.seats_available} seat{match.seats_available !== 1 ? 's' : ''}</Text>
         </View>
+        {match.instant_book && (
+          <View style={[styles.chip, { backgroundColor: '#DCFCE7' }]}>
+            <Text style={[styles.chipText, { color: '#15803D', fontWeight: '700' }]}>⚡ Instant Book</Text>
+          </View>
+        )}
+        {match.max_two_in_back && (
+          <View style={[styles.chip, { backgroundColor: '#EFF6FF' }]}>
+            <Text style={[styles.chipText, { color: '#1D4ED8' }]}>🪑 Max 2 back</Text>
+          </View>
+        )}
         {match.is_women_only && (
           <View style={[styles.chip, { backgroundColor: '#FDF2F8' }]}>
             <Text style={[styles.chipText, { color: '#9D174D' }]}>👩 Women only</Text>
@@ -115,18 +125,20 @@ function RideMatchCard({
         )}
         <View style={[styles.chip, { backgroundColor: c.background }]}>
           <Text style={[styles.chipText, { color: c.textSecondary }]}>
-            🚗 {match.vehicle_make} {match.vehicle_model}
+            {match.vehicle_type === 'bike' || match.vehicle_type === 'scooter' ? '🏍️' : '🚗'} {match.vehicle_make} {match.vehicle_model}
           </Text>
         </View>
       </View>
 
-      {/* Pro-rata Fare share (strictly adhering to THE MONEY RULE) */}
+      {/* Pro-rata Fare share (direct cash in vehicle) */}
       <View style={styles.fareRow}>
         <View>
-          <Text style={[styles.fareLabel, { color: c.textSecondary }]}>Your split fuel share</Text>
+          <Text style={[styles.fareLabel, { color: c.textSecondary }]}>Direct contribution</Text>
           {match.sub_leg_distance_km > 0 ? (
-            <Text style={[styles.fareSub, { color: c.textMuted }]}>Pro-rata for {match.sub_leg_distance_km} km</Text>
-          ) : null}
+            <Text style={[styles.fareSub, { color: c.textMuted }]}>Pro-rata for {match.sub_leg_distance_km} km · Pay in car</Text>
+          ) : (
+            <Text style={[styles.fareSub, { color: c.textMuted }]}>Pay directly to driver</Text>
+          )}
         </View>
         <Text style={[styles.fareValue, { color: c.accent }]}>
           ₹{calculatedFare}
@@ -156,12 +168,13 @@ export default function SearchRidesScreen() {
   const { theme } = useThemeStore() as any;
   const c = theme.colors as Record<string, string>;
 
-  const { search: storeSearch } = useTripsStore();
+  const { search: storeSearch, setSelectedRide } = useTripsStore();
 
   const [pickup, setPickup] = useState<GeoResult | null>(storeSearch.origin);
   const [dropoff, setDropoff] = useState<GeoResult | null>(storeSearch.destination);
   const [seats, setSeats] = useState<number>(1);
   const [womenOnly, setWomenOnly] = useState<boolean>(false);
+  const [instantOnly, setInstantOnly] = useState<boolean>(false);
   const [radiusM, setRadiusM] = useState<number>(1500); // 1.5km default
   const [windowMins, setWindowMins] = useState<number>(90); // ±90 mins default
 
@@ -192,6 +205,7 @@ export default function SearchRidesScreen() {
         radius_m:       radiusM,
         window_mins:    windowMins,
         women_only:     womenOnly,
+        instant_only:   instantOnly,
       });
       setResults(data);
     } catch (e) {
@@ -199,7 +213,7 @@ export default function SearchRidesScreen() {
     } finally {
       setLoading(false);
     }
-  }, [pickup, dropoff, seats, radiusM, windowMins, womenOnly]);
+  }, [pickup, dropoff, seats, radiusM, windowMins, womenOnly, instantOnly]);
 
   useEffect(() => {
     if (storeSearch.origin && storeSearch.destination) {
@@ -209,47 +223,9 @@ export default function SearchRidesScreen() {
   }, []);
 
   const handleSelectMatch = (match: MatchResult) => {
-    const farePerSeat = match.pro_rata_fare_set ?? (match.fare_set != null ? Math.ceil(match.fare_set / (match.seats_available + 1)) : 0);
-    const estShare = farePerSeat * seats;
-
-    Alert.alert(
-      'Request Booking',
-      `🚗 Rider: ${match.rider_name} (${match.vehicle_make} ${match.vehicle_model})\n` +
-      `💺 Seats: ${seats}\n` +
-      `💰 Split Cost: ₹${estShare} (No Commission)\n` +
-      `📍 Meet at: ${match.smart_pickup.landmark ?? 'Route Point'}\n` +
-      `🏁 Drop at: ${match.smart_dropoff?.landmark ?? match.destination_label}\n\n` +
-      `Send booking request to rider?`,
-      [
-        { text: 'Cancel', style: 'cancel' },
-        {
-          text: 'Request Seat',
-          onPress: async () => {
-            try {
-              const booking = await bookingApi.create({
-                trip_id:             match.trip_id,
-                seats_booked:        seats,
-                pickup_label:        pickup?.label ?? match.origin_label,
-                pickup_lat:          pickup?.lat,
-                pickup_lng:          pickup?.lng,
-                dropoff_label:       dropoff?.label ?? match.destination_label,
-                dropoff_lat:         dropoff?.lat,
-                dropoff_lng:         dropoff?.lng,
-                pickup_landmark:     match.smart_pickup.landmark ?? undefined,
-                dropoff_landmark:    match.smart_dropoff?.landmark ?? undefined,
-                walking_distance_m:  match.walking_distance_m,
-                sub_leg_distance_km: match.sub_leg_distance_km,
-                fare_share:          estShare,
-              });
-              // eslint-disable-next-line @typescript-eslint/no-explicit-any
-              router.push({ pathname: '/booking-detail', params: { id: booking.id } } as any);
-            } catch (err) {
-              Alert.alert('Booking Error', (err as Error).message ?? 'Could not create booking');
-            }
-          },
-        },
-      ],
-    );
+    setSelectedRide({ match, seats, pickup, dropoff });
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    router.push('/ride-detail' as any);
   };
 
   return (
@@ -361,7 +337,16 @@ export default function SearchRidesScreen() {
             </View>
           </View>
 
-          {/* Women-only filter */}
+          {/* Women-only & Instant book filters */}
+          <View style={styles.switchRow}>
+            <Text style={[styles.switchLabel, { color: c.text }]}>⚡ Instant Book only</Text>
+            <Switch
+              value={instantOnly}
+              onValueChange={setInstantOnly}
+              trackColor={{ false: c.border, true: c.accent }}
+              thumbColor="#fff"
+            />
+          </View>
           <View style={styles.switchRow}>
             <Text style={[styles.switchLabel, { color: c.text }]}>👩 Women-only trips only</Text>
             <Switch

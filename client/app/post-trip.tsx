@@ -1,7 +1,10 @@
 // ─────────────────────────────────────────────────────────────
-// Post-Trip screen — "Offer a ride" form
+// Post-Trip screen — BlaBlaCar-Style "Publish a Ride" flow
+// Includes: Stopovers, Return Trip, Max 2 in Back, Per-Seat
+// Price Stepper + Green/Amber/Red Booking Chance Meter,
+// Instant Booking vs Manual Approval, & Structured Preferences
 // ─────────────────────────────────────────────────────────────
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import {
   View, Text, TextInput, ScrollView, StyleSheet, Modal,
   TouchableOpacity, Switch, Alert, KeyboardAvoidingView, Platform,
@@ -9,22 +12,22 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
 import { useThemeStore } from '@/store/themeStore';
-import { useAuthStore } from '@/store/authStore';
 import { useTripsStore } from '@/store/tripsStore';
 import { AppButton } from '@/components/AppButton';
 import { PlaceSearch } from '@/components/PlaceSearch';
-import { tripsApi, fareApi, GeoResult, FareEstimate, Stopover } from '@/services/api';
+import { tripsApi, fareApi, GeoResult, FareEstimate, Stopover, TripPreferences } from '@/services/api';
 import type { CreateTripPayload } from '@/services/api';
 
 interface VehicleOption {
   id: string;
   label: string;
+  type: string;
+  seats_offered: number;
 }
 
 export default function PostTripScreen() {
   const router = useRouter();
   const { theme } = useThemeStore();
-  const { user } = useAuthStore();
   const {
     prependTrip,
     search: storeSearch,
@@ -36,7 +39,6 @@ export default function PostTripScreen() {
   const [origin, setOrigin] = useState<GeoResult | null>(storeSearch.origin);
   const [destination, setDestination] = useState<GeoResult | null>(storeSearch.destination);
 
-  // Sync if store search values update
   useEffect(() => {
     if (storeSearch.origin) setOrigin(storeSearch.origin);
     if (storeSearch.destination) setDestination(storeSearch.destination);
@@ -51,20 +53,52 @@ export default function PostTripScreen() {
     setDestination(r);
     setStoreDest(r);
   };
+
+  // Schedule & Return trip
   const [departAt, setDepartAt] = useState<Date>(() => {
     const d = new Date();
     d.setMinutes(d.getMinutes() + 30, 0, 0);
     return d;
   });
-  const [showPicker, setShowPicker] = useState<'date' | 'time' | null>(null);
-  // Temp values while picker is open
+  const [addReturnTrip, setAddReturnTrip] = useState(false);
+  const [returnDepartAt, setReturnDepartAt] = useState<Date>(() => {
+    const d = new Date();
+    d.setHours(d.getHours() + 8, 0, 0, 0);
+    return d;
+  });
+
+  // Picker modal target
+  const [showPicker, setShowPicker] = useState<'date' | 'time' | 'ret_date' | 'ret_time' | null>(null);
   const [tmpDate, setTmpDate] = useState(new Date());
-  const [seats, setSeats] = useState('1');
-  const [fareSet, setFareSet] = useState('');
-  const [fareEstimate, setFareEstimate] = useState<FareEstimate | null>(null);
-  const [fareLoading, setFareLoading] = useState(false);
+
+  // Vehicle & seats
   const [vehicleId, setVehicleId] = useState('');
   const [vehicles, setVehicles] = useState<VehicleOption[]>([]);
+  const selectedVehicle = useMemo(
+    () => vehicles.find((v) => v.id === vehicleId) ?? null,
+    [vehicles, vehicleId],
+  );
+  const isTwoWheeler = selectedVehicle?.type === 'bike' || selectedVehicle?.type === 'scooter';
+
+  const [seats, setSeats] = useState<number>(1);
+  const [maxTwoInBack, setMaxTwoInBack] = useState<boolean>(false);
+
+  // Per-seat price & fare estimate
+  const [pricePerSeat, setPricePerSeat] = useState<number>(0);
+  const [fareEstimate, setFareEstimate] = useState<FareEstimate | null>(null);
+  const [fareLoading, setFareLoading] = useState(false);
+
+  // Booking mode & preferences
+  const [instantBook, setInstantBook] = useState<boolean>(true);
+  const [prefs, setPrefs] = useState<TripPreferences>({
+    chat: 'friendly',
+    smoking: false,
+    pets: false,
+    music: true,
+    luggage: 'medium',
+    spare_helmet: false,
+  });
+
   const [isRecurring, setIsRecurring] = useState(false);
   const [isWomenOnly, setIsWomenOnly] = useState(false);
   const [notes, setNotes] = useState('');
@@ -125,17 +159,21 @@ export default function PostTripScreen() {
           },
         ).then((r) => r.json()) as {
           success: boolean;
-          data: Array<{ id: string; make: string; model: string; plate_number: string }>;
+          data: Array<{ id: string; make: string; model: string; type?: string; plate_number: string; seats_offered?: number }>;
         };
 
         if (myVehicles.success && myVehicles.data.length > 0) {
-          // Server JOIN already returns make & model
-          const opts = myVehicles.data.map((v) => ({
+          const opts: VehicleOption[] = myVehicles.data.map((v) => ({
             id: v.id,
             label: `${v.make} ${v.model} · ${v.plate_number}`,
+            type: v.type ?? 'car',
+            seats_offered: v.seats_offered ?? (v.type === 'bike' || v.type === 'scooter' ? 1 : 3),
           }));
           setVehicles(opts);
-          if (opts[0]) setVehicleId(opts[0].id);
+          if (opts[0]) {
+            setVehicleId(opts[0].id);
+            setSeats(opts[0].type === 'bike' || opts[0].type === 'scooter' ? 1 : Math.min(2, opts[0].seats_offered));
+          }
         }
       } catch {
         // silent
@@ -143,17 +181,25 @@ export default function PostTripScreen() {
     })();
   }, []);
 
+  // Keep seats valid when switching vehicle or toggling maxTwoInBack
+  useEffect(() => {
+    if (isTwoWheeler) {
+      setSeats(1);
+      setMaxTwoInBack(false);
+    } else if (maxTwoInBack && seats > 3) {
+      setSeats(3);
+    }
+  }, [isTwoWheeler, maxTwoInBack, seats]);
+
   // Live fare estimate — refetch whenever vehicle, seats, or route changes
   useEffect(() => {
     if (!vehicleId) { setFareEstimate(null); return; }
-    const seatsNum = Math.max(1, parseInt(seats, 10) || 1);
     let cancelled = false;
     const fetchEstimate = async () => {
       setFareLoading(true);
       try {
         let distM = 15_000;
         if (origin && destination) {
-          // Haversine formula with 1.35x road factor for Pune roads
           const R = 6371e3;
           const toRad = (deg: number) => (deg * Math.PI) / 180;
           const dLat = toRad(destination.lat - origin.lat);
@@ -164,18 +210,18 @@ export default function PostTripScreen() {
               Math.cos(toRad(destination.lat)) *
               Math.sin(dLng / 2) *
               Math.sin(dLng / 2);
-          const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
-          distM = Math.max(1000, Math.round(R * c * 1.35));
+          const cVal = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+          distM = Math.max(1000, Math.round(R * cVal * 1.35));
         }
 
-        const est = await fareApi.estimate(vehicleId, distM, seatsNum);
+        const est = await fareApi.estimate(vehicleId, distM, seats);
         if (!cancelled) {
           setFareEstimate(est);
-          // Pre-fill fare_set to cap so rider sees the max they can charge
-          setFareSet(String(est.cap));
+          // Pre-fill to BlaBlaCar Green zone optimal default
+          setPricePerSeat(est.per_seat_default);
         }
       } catch {
-        // silent — estimate is a preview only
+        // silent
       } finally {
         if (!cancelled) setFareLoading(false);
       }
@@ -184,8 +230,52 @@ export default function PostTripScreen() {
     return () => { cancelled = true; };
   }, [vehicleId, seats, origin, destination]);
 
-  const openDatePicker = () => { setTmpDate(new Date(departAt)); setShowPicker('date'); };
-  const openTimePicker = () => { setTmpDate(new Date(departAt)); setShowPicker('time'); };
+  // Price Zone evaluation (Green / Amber / Red)
+  const priceZone = useMemo(() => {
+    if (!fareEstimate) {
+      return {
+        zone: 'green' as const,
+        color: '#10B981',
+        bg: '#ECFDF5',
+        label: 'Optimal cost-sharing price',
+      };
+    }
+    const maxCap = Math.floor(fareEstimate.per_seat_cap);
+    if (pricePerSeat > fareEstimate.per_seat_cap) {
+      return {
+        zone: 'red' as const,
+        color: '#EF4444',
+        bg: '#FEF2F2',
+        label: `Exceeds real cost ceiling (max ₹${maxCap}/seat). Reduce price to publish.`,
+      };
+    }
+    if (pricePerSeat <= fareEstimate.per_seat_recommended_high) {
+      return {
+        zone: 'green' as const,
+        color: '#059669',
+        bg: '#ECFDF5',
+        label: `Recommended range (₹${fareEstimate.per_seat_recommended_low}–₹${fareEstimate.per_seat_recommended_high}) · High chance of getting passengers!`,
+      };
+    }
+    return {
+      zone: 'amber' as const,
+      color: '#D97706',
+      bg: '#FFFBEB',
+      label: `Higher end (limit ₹${maxCap}) · Fair share, may take slightly longer to book.`,
+    };
+  }, [fareEstimate, pricePerSeat]);
+
+  const adjustPrice = (delta: number) => {
+    const minP = fareEstimate?.per_seat_min ?? 5;
+    const maxP = Math.max(minP, Math.floor(fareEstimate?.per_seat_cap ?? 500));
+    setPricePerSeat((prev) => Math.max(minP, Math.min(maxP, Math.round(prev + delta))));
+  };
+
+  // Date/Time picker helpers
+  const openPicker = (mode: 'date' | 'time' | 'ret_date' | 'ret_time') => {
+    setTmpDate(new Date(mode.startsWith('ret_') ? returnDepartAt : departAt));
+    setShowPicker(mode);
+  };
 
   const adjustDate = (days: number) => {
     setTmpDate((d) => { const n = new Date(d); n.setDate(n.getDate() + days); return n; });
@@ -196,7 +286,14 @@ export default function PostTripScreen() {
   const adjustMinute = (m: number) => {
     setTmpDate((d) => { const n = new Date(d); n.setMinutes((n.getMinutes() + m + 60) % 60); return n; });
   };
-  const confirmPicker = () => { setDepartAt(new Date(tmpDate)); setShowPicker(null); };
+  const confirmPicker = () => {
+    if (showPicker?.startsWith('ret_')) {
+      setReturnDepartAt(new Date(tmpDate));
+    } else {
+      setDepartAt(new Date(tmpDate));
+    }
+    setShowPicker(null);
+  };
 
   const formatDate = (d: Date) =>
     d.toLocaleDateString('en-IN', { weekday: 'short', day: 'numeric', month: 'short' });
@@ -212,14 +309,20 @@ export default function PostTripScreen() {
       Alert.alert('Invalid time', 'Departure must be in the future.');
       return;
     }
+    if (addReturnTrip && returnDepartAt <= departAt) {
+      Alert.alert('Invalid return time', 'Return departure must be after your outbound trip.');
+      return;
+    }
     if (!vehicleId) {
       Alert.alert('No vehicle', 'Please add a vehicle first in Account → My Vehicles.');
       return;
     }
-    // fare_set: user can set any value ≤ cap; cap is enforced server-side too
-    const fareNum = parseFloat(fareSet);
-    if (isNaN(fareNum) || fareNum <= 0) {
-      Alert.alert('Invalid fare', 'Please enter a valid total trip cost.');
+    if (pricePerSeat <= 0) {
+      Alert.alert('Invalid contribution', 'Please set a valid per-seat contribution.');
+      return;
+    }
+    if (fareEstimate && pricePerSeat > fareEstimate.per_seat_cap) {
+      Alert.alert('Exceeds Cost Ceiling', `Maximum allowed per seat is ₹${Math.floor(fareEstimate.per_seat_cap)}.`);
       return;
     }
 
@@ -233,26 +336,35 @@ export default function PostTripScreen() {
         dest_lat: destination.lat,
         dest_lng: destination.lng,
         depart_at: departAt.toISOString(),
-        seats_total: parseInt(seats, 10) || 1,
-        fare_set: fareNum,
+        seats_total: seats,
+        fare_per_seat: pricePerSeat,
+        fare_set: Math.round(pricePerSeat * seats * 100) / 100,
         vehicle_id: vehicleId,
         is_recurring: isRecurring,
         rrule: isRecurring ? 'FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR' : undefined,
         is_women_only: isWomenOnly,
+        instant_book: instantBook,
+        max_two_in_back: maxTwoInBack,
+        prefs,
         notes: notes.trim() || undefined,
         stopovers: stopovers.length > 0 ? stopovers : undefined,
+        return_depart_at: addReturnTrip ? returnDepartAt.toISOString() : undefined,
       };
 
       const trip = await tripsApi.create(payload);
       prependTrip(trip);
       Alert.alert(
-        'Trip posted! 🎉',
-        `Route: ${origin.label} → ${destination.label}\nFare cap: ₹${trip.fare_estimate.cap.toFixed(0)}/trip`,
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        [{ text: 'View my trips', onPress: () => router.push('/my-trips' as any) }],
+        addReturnTrip ? 'Outbound & Return Rides Published! 🎉' : 'Ride Published! 🎉',
+        `${origin.label} → ${destination.label}\nContribution: ₹${pricePerSeat}/seat (Direct cash in vehicle)\n${instantBook ? '⚡ Instant Booking enabled' : '📩 Manual passenger approval'}`,
+        [
+          {
+            text: 'View in Activity',
+            onPress: () => router.replace('/(tabs)/activity'),
+          },
+        ],
       );
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : 'Failed to post trip';
+      const msg = err instanceof Error ? err.message : 'Failed to publish ride';
       Alert.alert('Error', msg);
     } finally {
       setLoading(false);
@@ -269,27 +381,27 @@ export default function PostTripScreen() {
             <TouchableOpacity onPress={() => router.back()}>
               <Text style={[styles.back, { color: c.accent }]}>← Back</Text>
             </TouchableOpacity>
-            <Text style={[styles.title, { color: c.text }]}>Offer a ride</Text>
+            <Text style={[styles.title, { color: c.text }]}>Publish a Ride</Text>
             <View style={{ width: 50 }} />
           </View>
 
           <Text style={[styles.disclaimer, { color: c.textSecondary, backgroundColor: c.accentMuted }]}>
-            ⚖️ You can only charge up to the real fuel cost. No profit allowed.
+            ⚖️ Pure cost-sharing: passengers settle directly with you in cash/person. 0% platform commission.
           </Text>
 
-          {/* Route */}
-          <View style={[styles.card, { backgroundColor: c.surface, borderColor: c.border }]}>
-            <Text style={[styles.sectionLabel, { color: c.text }]}>Route</Text>
+          {/* ── 1. Route ── */}
+          <View style={[styles.card, { backgroundColor: c.surface, borderColor: c.border, zIndex: 30 }]}>
+            <Text style={[styles.sectionLabel, { color: c.text }]}>1. Route</Text>
             <View style={{ gap: 8, zIndex: 20 }}>
               <PlaceSearch
-                label="Pickup point"
+                label="Leaving from"
                 value={origin?.label ?? ''}
                 onSelect={handleOriginSelect}
                 dotColor="🟢"
               />
               <View style={[styles.routeConnector, { backgroundColor: c.border }]} />
               <PlaceSearch
-                label="Destination"
+                label="Going to"
                 value={destination?.label ?? ''}
                 onSelect={handleDestinationSelect}
                 dotColor="🔴"
@@ -297,17 +409,16 @@ export default function PostTripScreen() {
             </View>
           </View>
 
-          {/* Intermediate Stopovers / Via Points (BlaBlaCar standard) */}
-          <View style={[styles.card, { backgroundColor: c.surface, borderColor: c.border }]}>
+          {/* ── 2. Stopovers ── */}
+          <View style={[styles.card, { backgroundColor: c.surface, borderColor: c.border, zIndex: 20 }]}>
             <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
-              <Text style={[styles.sectionLabel, { color: c.text }]}>Stopovers (Optional)</Text>
-              <Text style={{ fontSize: 11, color: c.textMuted }}>Pick up along the way</Text>
+              <Text style={[styles.sectionLabel, { color: c.text }]}>2. Stopovers (Optional)</Text>
+              <Text style={{ fontSize: 11, color: c.textMuted }}>Boosts ride matches</Text>
             </View>
             <Text style={{ fontSize: 12, color: c.textSecondary }}>
-              Adding stops lets co-travelers along major junctions find your ride.
+              Add highway junctions or stops where co-travelers can hop on or off.
             </Text>
 
-            {/* Selected stopovers */}
             {stopovers.length > 0 && (
               <View style={{ gap: 6, marginVertical: 4 }}>
                 {stopovers.map((s, idx) => (
@@ -328,10 +439,7 @@ export default function PostTripScreen() {
                     <Text style={{ fontSize: 13, color: c.text, flex: 1 }}>
                       📍 Stop #{idx + 1}: <Text style={{ fontWeight: '700' }}>{s.label}</Text>
                     </Text>
-                    <TouchableOpacity
-                      onPress={() => handleRemoveStopover(idx)}
-                      hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-                    >
+                    <TouchableOpacity onPress={() => handleRemoveStopover(idx)} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
                       <Text style={{ color: '#EF4444', fontSize: 16, fontWeight: '700' }}>✕</Text>
                     </TouchableOpacity>
                   </View>
@@ -339,11 +447,10 @@ export default function PostTripScreen() {
               </View>
             )}
 
-            {/* Suggested stops along route */}
             {suggestedStops.length > 0 && (
               <View style={{ marginTop: 2 }}>
                 <Text style={{ fontSize: 12, fontWeight: '600', color: c.textSecondary, marginBottom: 6 }}>
-                  Suggested junctions on your path:
+                  Popular junctions along your route:
                 </Text>
                 <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
                   {suggestedStops.map((stop, idx) => {
@@ -373,7 +480,6 @@ export default function PostTripScreen() {
               </View>
             )}
 
-            {/* Add custom via stop */}
             <View style={{ zIndex: 10, marginTop: 4 }}>
               <PlaceSearch
                 label="+ Add custom via stop"
@@ -393,101 +499,66 @@ export default function PostTripScreen() {
             </View>
           </View>
 
-          {/* Date & Time */}
+          {/* ── 3. Schedule & Return Trip ── */}
           <View style={[styles.card, { backgroundColor: c.surface, borderColor: c.border }]}>
-            <Text style={[styles.sectionLabel, { color: c.text }]}>Departure</Text>
+            <Text style={[styles.sectionLabel, { color: c.text }]}>3. When are you going?</Text>
             <View style={styles.row}>
-              {/* Date picker */}
               <TouchableOpacity
                 style={[styles.pickerBtn, { backgroundColor: c.inputBg, borderColor: c.border, flex: 1 }]}
-                onPress={openDatePicker}
+                onPress={() => openPicker('date')}
               >
                 <Text style={[styles.inputLabel, { color: c.textMuted }]}>📅 Date</Text>
                 <Text style={[styles.pickerValue, { color: c.text }]}>{formatDate(departAt)}</Text>
               </TouchableOpacity>
-              {/* Time picker */}
               <TouchableOpacity
                 style={[styles.pickerBtn, { backgroundColor: c.inputBg, borderColor: c.border, flex: 1 }]}
-                onPress={openTimePicker}
+                onPress={() => openPicker('time')}
               >
                 <Text style={[styles.inputLabel, { color: c.textMuted }]}>🕐 Time</Text>
                 <Text style={[styles.pickerValue, { color: c.text }]}>{formatTime(departAt)}</Text>
               </TouchableOpacity>
             </View>
-          </View>
 
-          {/* Seats & Fare */}
-          <View style={[styles.card, { backgroundColor: c.surface, borderColor: c.border }]}>
-            <Text style={[styles.sectionLabel, { color: c.text }]}>Seats & Fare</Text>
-            {/* Seats row */}
-            <View style={[styles.inputBox, { backgroundColor: c.inputBg, borderColor: c.border }]}>
-              <Text style={[styles.inputLabel, { color: c.textMuted }]}>Seats offered to passengers</Text>
-              <TextInput
-                style={[styles.textInput, { color: c.text }]}
-                value={seats}
-                onChangeText={setSeats}
-                keyboardType="numeric"
-                placeholder="1–6"
-                placeholderTextColor={c.textMuted}
-              />
-            </View>
-
-            {/* Live fare estimate preview */}
-            {fareLoading && (
-              <Text style={[styles.hint, { color: c.textMuted }]}>⏳ Calculating fare…</Text>
-            )}
-            {fareEstimate && !fareLoading && (
-              <View style={[styles.estimateBox, { backgroundColor: c.accentMuted, borderColor: c.accent }]}>
-                <Text style={[styles.estimateTitle, { color: c.accent }]}>
-                  💡 Fare estimate {origin && destination ? `(~${fareEstimate.breakdown.distance_km} km)` : '(15 km preview)'}
-                </Text>
-                <View style={styles.row}>
-                  <View style={{ flex: 1, alignItems: 'center' }}>
-                    <Text style={[styles.estimateAmt, { color: c.text }]}>₹{fareEstimate.low.toFixed(0)}</Text>
-                    <Text style={[styles.estimateLabel, { color: c.textMuted }]}>Min/pax</Text>
-                  </View>
-                  <View style={{ flex: 1, alignItems: 'center' }}>
-                    <Text style={[styles.estimateAmt, { color: c.accent }]}>₹{fareEstimate.high.toFixed(0)}</Text>
-                    <Text style={[styles.estimateLabel, { color: c.textMuted }]}>Max/pax</Text>
-                  </View>
-                  <View style={{ flex: 1, alignItems: 'center' }}>
-                    <Text style={[styles.estimateAmt, { color: c.text }]}>₹{fareEstimate.cap.toFixed(0)}</Text>
-                    <Text style={[styles.estimateLabel, { color: c.textMuted }]}>Cap (trip)</Text>
-                  </View>
-                </View>
-                <Text style={[styles.hint, { color: c.textMuted, marginTop: 4 }]}>
-                  {fareEstimate.breakdown.fuel_type.toUpperCase()} · ₹{fareEstimate.breakdown.fuel_price}/unit
-                  · {fareEstimate.breakdown.distance_km} km · {fareEstimate.breakdown.claimed_kmpl ?? fareEstimate.breakdown.kwh_per_100km} {fareEstimate.breakdown.fuel_type === 'electric' ? 'kWh/100km' : 'kmpl'}
+            <View style={[styles.toggleRow, { paddingTop: 6, borderTopWidth: 1, borderTopColor: c.border }]}>
+              <View style={{ flex: 1, paddingRight: 10 }}>
+                <Text style={[styles.toggleLabel, { color: c.text }]}>🔄 Also publish return ride?</Text>
+                <Text style={[styles.hint, { color: c.textMuted }]}>
+                  Auto-publishes the reverse route back
                 </Text>
               </View>
-            )}
-
-            {/* Rider sets their total trip cost */}
-            <View style={[styles.inputBox, { backgroundColor: c.inputBg, borderColor: c.border }]}>
-              <Text style={[styles.inputLabel, { color: c.textMuted }]}>
-                Your total trip cost (₹){fareEstimate ? ` — max ₹${fareEstimate.cap.toFixed(0)}` : ''}
-              </Text>
-              <TextInput
-                style={[styles.textInput, { color: c.text }]}
-                value={fareSet}
-                onChangeText={setFareSet}
-                keyboardType="decimal-pad"
-                placeholder={fareEstimate ? `e.g. ${fareEstimate.cap.toFixed(0)}` : 'e.g. 80'}
-                placeholderTextColor={c.textMuted}
+              <Switch
+                value={addReturnTrip}
+                onValueChange={setAddReturnTrip}
+                trackColor={{ false: c.border, true: c.accent }}
+                thumbColor="#fff"
               />
             </View>
-            {fareSet && !isNaN(parseFloat(fareSet)) ? (
-              <Text style={[styles.hint, { color: c.textMuted }]}>
-                Each passenger pays ≈ ₹{(parseFloat(fareSet) / ((parseInt(seats, 10) || 1) + 1)).toFixed(0)}
-              </Text>
-            ) : null}
+
+            {addReturnTrip && (
+              <View style={styles.row}>
+                <TouchableOpacity
+                  style={[styles.pickerBtn, { backgroundColor: c.inputBg, borderColor: c.accent, flex: 1 }]}
+                  onPress={() => openPicker('ret_date')}
+                >
+                  <Text style={[styles.inputLabel, { color: c.accent }]}>📅 Return Date</Text>
+                  <Text style={[styles.pickerValue, { color: c.text }]}>{formatDate(returnDepartAt)}</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={[styles.pickerBtn, { backgroundColor: c.inputBg, borderColor: c.accent, flex: 1 }]}
+                  onPress={() => openPicker('ret_time')}
+                >
+                  <Text style={[styles.inputLabel, { color: c.accent }]}>🕐 Return Time</Text>
+                  <Text style={[styles.pickerValue, { color: c.text }]}>{formatTime(returnDepartAt)}</Text>
+                </TouchableOpacity>
+              </View>
+            )}
           </View>
 
-          {/* Vehicle */}
-          {vehicles.length > 0 && (
+          {/* ── 4. Vehicle, Seats & Comfort ── */}
+          {vehicles.length > 0 ? (
             <View style={[styles.card, { backgroundColor: c.surface, borderColor: c.border }]}>
-              <Text style={[styles.sectionLabel, { color: c.text }]}>Vehicle</Text>
-              <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginTop: 8 }}>
+              <Text style={[styles.sectionLabel, { color: c.text }]}>4. Vehicle &amp; Seats</Text>
+              <ScrollView horizontal showsHorizontalScrollIndicator={false}>
                 {vehicles.map((v) => (
                   <TouchableOpacity
                     key={v.id}
@@ -501,15 +572,53 @@ export default function PostTripScreen() {
                     onPress={() => setVehicleId(v.id)}
                   >
                     <Text style={[styles.vehicleChipText, { color: vehicleId === v.id ? '#fff' : c.text }]}>
-                      🚗 {v.label}
+                      {v.type === 'bike' || v.type === 'scooter' ? '🏍️' : '🚗'} {v.label}
                     </Text>
                   </TouchableOpacity>
                 ))}
               </ScrollView>
-            </View>
-          )}
 
-          {vehicles.length === 0 && (
+              {/* Seat count stepper */}
+              <View style={[styles.toggleRow, { marginTop: 4 }]}>
+                <Text style={[styles.toggleLabel, { color: c.text }]}>Passenger seats offered</Text>
+                <View style={styles.seatPills}>
+                  {(isTwoWheeler ? [1] : [1, 2, 3, 4]).map((n) => (
+                    <TouchableOpacity
+                      key={n}
+                      style={[
+                        styles.seatPill,
+                        {
+                          backgroundColor: seats === n ? c.accent : c.inputBg,
+                          borderColor: seats === n ? c.accent : c.border,
+                        },
+                      ]}
+                      onPress={() => setSeats(n)}
+                    >
+                      <Text style={{ color: seats === n ? '#fff' : c.text, fontWeight: '700' }}>{n}</Text>
+                    </TouchableOpacity>
+                  ))}
+                </View>
+              </View>
+
+              {/* Max 2 in the back comfort option for cars */}
+              {!isTwoWheeler && (
+                <View style={[styles.toggleRow, { paddingTop: 8, borderTopWidth: 1, borderTopColor: c.border }]}>
+                  <View style={{ flex: 1, paddingRight: 10 }}>
+                    <Text style={[styles.toggleLabel, { color: c.text }]}>🪑 Max 2 in the back</Text>
+                    <Text style={[styles.hint, { color: c.textMuted }]}>
+                      Keep the middle rear seat empty for extra passenger comfort
+                    </Text>
+                  </View>
+                  <Switch
+                    value={maxTwoInBack}
+                    onValueChange={setMaxTwoInBack}
+                    trackColor={{ false: c.border, true: c.accent }}
+                    thumbColor="#fff"
+                  />
+                </View>
+              )}
+            </View>
+          ) : (
             <TouchableOpacity
               style={[styles.card, { backgroundColor: c.surface, borderColor: c.warning }]}
               // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -521,25 +630,232 @@ export default function PostTripScreen() {
             </TouchableOpacity>
           )}
 
-          {/* Recurring toggle */}
+          {/* ── 5. BlaBlaCar Per-Seat Contribution & Price Guide ── */}
           <View style={[styles.card, { backgroundColor: c.surface, borderColor: c.border }]}>
-            <View style={styles.toggleRow}>
-              <View>
-                <Text style={[styles.toggleLabel, { color: c.text }]}>Recurring trip</Text>
-                <Text style={[styles.hint, { color: c.textMuted, marginTop: 2 }]}>
-                  Repeats Mon–Fri at the same time
+            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+              <Text style={[styles.sectionLabel, { color: c.text }]}>5. Set Price Per Seat</Text>
+              {fareEstimate && (
+                <Text style={{ fontSize: 11, color: c.textMuted }}>
+                  ~{fareEstimate.breakdown.distance_km} km · Max ₹{Math.floor(fareEstimate.per_seat_cap)}
                 </Text>
-              </View>
-              <Switch
-                value={isRecurring}
-                onValueChange={setIsRecurring}
-                trackColor={{ false: c.border, true: c.accent }}
-                thumbColor="#fff"
-              />
+              )}
+            </View>
+
+            {fareLoading ? (
+              <Text style={[styles.hint, { color: c.textMuted }]}>⏳ Calculating recommended range…</Text>
+            ) : (
+              <>
+                {/* Large - / + Stepper */}
+                <View style={styles.priceStepperRow}>
+                  <TouchableOpacity
+                    style={[styles.priceStepBtn, { borderColor: c.border, backgroundColor: c.inputBg }]}
+                    onPress={() => adjustPrice(-5)}
+                  >
+                    <Text style={[styles.priceStepText, { color: c.text }]}>− ₹5</Text>
+                  </TouchableOpacity>
+
+                  <View style={styles.priceCenterBox}>
+                    <Text style={[styles.priceBig, { color: priceZone.color }]}>₹{pricePerSeat}</Text>
+                    <Text style={[styles.hint, { color: c.textMuted }]}>per seat (cash/direct)</Text>
+                  </View>
+
+                  <TouchableOpacity
+                    style={[styles.priceStepBtn, { borderColor: c.border, backgroundColor: c.inputBg }]}
+                    onPress={() => adjustPrice(5)}
+                  >
+                    <Text style={[styles.priceStepText, { color: c.text }]}>+ ₹5</Text>
+                  </TouchableOpacity>
+                </View>
+
+                {/* Zone Guidance Pill */}
+                <View style={[styles.zoneBanner, { backgroundColor: priceZone.bg, borderColor: priceZone.color }]}>
+                  <Text style={[styles.zoneText, { color: priceZone.color }]}>{priceZone.label}</Text>
+                </View>
+
+                {/* Range Breakdown Row */}
+                {fareEstimate && (
+                  <View style={[styles.rangeRow, { backgroundColor: c.inputBg }]}>
+                    <View style={styles.rangeCol}>
+                      <Text style={[styles.rangeAmt, { color: c.text }]}>₹{fareEstimate.per_seat_min}</Text>
+                      <Text style={[styles.rangeLbl, { color: c.textMuted }]}>Min</Text>
+                    </View>
+                    <View style={styles.rangeCol}>
+                      <Text style={[styles.rangeAmt, { color: '#059669' }]}>
+                        ₹{fareEstimate.per_seat_recommended_low}–₹{fareEstimate.per_seat_recommended_high}
+                      </Text>
+                      <Text style={[styles.rangeLbl, { color: '#059669' }]}>Best Chance</Text>
+                    </View>
+                    <View style={styles.rangeCol}>
+                      <Text style={[styles.rangeAmt, { color: '#D97706' }]}>₹{Math.floor(fareEstimate.per_seat_cap)}</Text>
+                      <Text style={[styles.rangeLbl, { color: c.textMuted }]}>Upper Cap</Text>
+                    </View>
+                  </View>
+                )}
+
+                {stopovers.length > 0 && pricePerSeat > 0 && (
+                  <Text style={[styles.hint, { color: c.textSecondary }]}>
+                    💡 Partial-route passengers boarding at stopovers automatically pay a fair pro-rata share (≈ ₹{Math.max(5, Math.round(pricePerSeat * 0.5))}–₹{Math.round(pricePerSeat * 0.8)}).
+                  </Text>
+                )}
+              </>
+            )}
+          </View>
+
+          {/* ── 6. Booking Mode (Instant vs Approval) ── */}
+          <View style={[styles.card, { backgroundColor: c.surface, borderColor: c.border }]}>
+            <Text style={[styles.sectionLabel, { color: c.text }]}>6. Booking Confirmation</Text>
+            <View style={styles.row}>
+              <TouchableOpacity
+                style={[
+                  styles.modeOption,
+                  {
+                    backgroundColor: instantBook ? c.accentMuted : c.inputBg,
+                    borderColor: instantBook ? c.accent : c.border,
+                  },
+                ]}
+                onPress={() => setInstantBook(true)}
+              >
+                <Text style={[styles.modeTitle, { color: instantBook ? c.accent : c.text }]}>⚡ Instant Book</Text>
+                <Text style={[styles.modeDesc, { color: c.textSecondary }]}>
+                  Passengers confirm automatically. Gets 2× more bookings.
+                </Text>
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                style={[
+                  styles.modeOption,
+                  {
+                    backgroundColor: !instantBook ? c.accentMuted : c.inputBg,
+                    borderColor: !instantBook ? c.accent : c.border,
+                  },
+                ]}
+                onPress={() => setInstantBook(false)}
+              >
+                <Text style={[styles.modeTitle, { color: !instantBook ? c.accent : c.text }]}>📩 Review Each</Text>
+                <Text style={[styles.modeDesc, { color: c.textSecondary }]}>
+                  Check passenger profile &amp; approve requests manually.
+                </Text>
+              </TouchableOpacity>
             </View>
           </View>
 
-          {/* Women only toggle */}
+          {/* ── 7. Ride Preferences ── */}
+          <View style={[styles.card, { backgroundColor: c.surface, borderColor: c.border }]}>
+            <Text style={[styles.sectionLabel, { color: c.text }]}>7. Ride Preferences</Text>
+
+            <Text style={[styles.prefSubLabel, { color: c.textSecondary }]}>💬 Chattiness</Text>
+            <View style={styles.chipRow}>
+              {([
+                { key: 'quiet', label: '🤫 Quiet' },
+                { key: 'friendly', label: '🙂 Friendly' },
+                { key: 'chatty', label: '🗣️ Chatty' },
+              ] as const).map((opt) => (
+                <TouchableOpacity
+                  key={opt.key}
+                  style={[
+                    styles.prefChip,
+                    {
+                      backgroundColor: prefs.chat === opt.key ? c.accent : c.inputBg,
+                      borderColor: prefs.chat === opt.key ? c.accent : c.border,
+                    },
+                  ]}
+                  onPress={() => setPrefs((p) => ({ ...p, chat: opt.key }))}
+                >
+                  <Text style={{ color: prefs.chat === opt.key ? '#fff' : c.text, fontSize: 12, fontWeight: '600' }}>
+                    {opt.label}
+                  </Text>
+                </TouchableOpacity>
+              ))}
+            </View>
+
+            {isTwoWheeler ? (
+              <View style={[styles.toggleRow, { marginTop: 4 }]}>
+                <Text style={[styles.toggleLabel, { color: c.text }]}>🪖 Spare pillion helmet available</Text>
+                <Switch
+                  value={prefs.spare_helmet}
+                  onValueChange={(v) => setPrefs((p) => ({ ...p, spare_helmet: v }))}
+                  trackColor={{ false: c.border, true: c.accent }}
+                  thumbColor="#fff"
+                />
+              </View>
+            ) : (
+              <>
+                <Text style={[styles.prefSubLabel, { color: c.textSecondary }]}>🎒 Luggage Size</Text>
+                <View style={styles.chipRow}>
+                  {([
+                    { key: 'small', label: '🎒 Backpack' },
+                    { key: 'medium', label: '🧳 Cabin Bag' },
+                    { key: 'large', label: '🛄 Large Suitcase' },
+                  ] as const).map((opt) => (
+                    <TouchableOpacity
+                      key={opt.key}
+                      style={[
+                        styles.prefChip,
+                        {
+                          backgroundColor: prefs.luggage === opt.key ? c.accent : c.inputBg,
+                          borderColor: prefs.luggage === opt.key ? c.accent : c.border,
+                        },
+                      ]}
+                      onPress={() => setPrefs((p) => ({ ...p, luggage: opt.key }))}
+                    >
+                      <Text style={{ color: prefs.luggage === opt.key ? '#fff' : c.text, fontSize: 12, fontWeight: '600' }}>
+                        {opt.label}
+                      </Text>
+                    </TouchableOpacity>
+                  ))}
+                </View>
+
+                <View style={[styles.chipRow, { marginTop: 4 }]}>
+                  <TouchableOpacity
+                    style={[
+                      styles.prefChip,
+                      {
+                        backgroundColor: prefs.music ? c.accentMuted : c.inputBg,
+                        borderColor: prefs.music ? c.accent : c.border,
+                      },
+                    ]}
+                    onPress={() => setPrefs((p) => ({ ...p, music: !p.music }))}
+                  >
+                    <Text style={{ color: prefs.music ? c.accent : c.textMuted, fontSize: 12, fontWeight: '600' }}>
+                      🎵 {prefs.music ? 'Music On' : 'No Music'}
+                    </Text>
+                  </TouchableOpacity>
+
+                  <TouchableOpacity
+                    style={[
+                      styles.prefChip,
+                      {
+                        backgroundColor: prefs.smoking ? c.accentMuted : c.inputBg,
+                        borderColor: prefs.smoking ? c.accent : c.border,
+                      },
+                    ]}
+                    onPress={() => setPrefs((p) => ({ ...p, smoking: !p.smoking }))}
+                  >
+                    <Text style={{ color: prefs.smoking ? c.accent : c.textMuted, fontSize: 12, fontWeight: '600' }}>
+                      {prefs.smoking ? '🚬 Smoking OK' : '🚭 No Smoking'}
+                    </Text>
+                  </TouchableOpacity>
+
+                  <TouchableOpacity
+                    style={[
+                      styles.prefChip,
+                      {
+                        backgroundColor: prefs.pets ? c.accentMuted : c.inputBg,
+                        borderColor: prefs.pets ? c.accent : c.border,
+                      },
+                    ]}
+                    onPress={() => setPrefs((p) => ({ ...p, pets: !p.pets }))}
+                  >
+                    <Text style={{ color: prefs.pets ? c.accent : c.textMuted, fontSize: 12, fontWeight: '600' }}>
+                      {prefs.pets ? '🐾 Pets Welcome' : '🐾 No Pets'}
+                    </Text>
+                  </TouchableOpacity>
+                </View>
+              </>
+            )}
+          </View>
+
+          {/* ── 8. Extra Options & Notes ── */}
           <View style={[styles.card, { backgroundColor: c.surface, borderColor: c.border }]}>
             <View style={styles.toggleRow}>
               <View>
@@ -555,16 +871,27 @@ export default function PostTripScreen() {
                 thumbColor="#fff"
               />
             </View>
-          </View>
 
-          {/* Notes */}
-          <View style={[styles.card, { backgroundColor: c.surface, borderColor: c.border }]}>
-            <Text style={[styles.sectionLabel, { color: c.text }]}>Notes (optional)</Text>
+            <View style={[styles.toggleRow, { paddingTop: 10, borderTopWidth: 1, borderTopColor: c.border }]}>
+              <View>
+                <Text style={[styles.toggleLabel, { color: c.text }]}>🗓️ Repeat Mon–Fri</Text>
+                <Text style={[styles.hint, { color: c.textMuted, marginTop: 2 }]}>
+                  Daily commute schedule
+                </Text>
+              </View>
+              <Switch
+                value={isRecurring}
+                onValueChange={setIsRecurring}
+                trackColor={{ false: c.border, true: c.accent }}
+                thumbColor="#fff"
+              />
+            </View>
+
             <TextInput
-              style={[styles.notesInput, { color: c.text, borderColor: c.border, backgroundColor: c.inputBg }]}
+              style={[styles.notesInput, { color: c.text, borderColor: c.border, backgroundColor: c.inputBg, marginTop: 4 }]}
               value={notes}
               onChangeText={setNotes}
-              placeholder="No smoking, ladies only, AC available…"
+              placeholder="Anything else passengers should know? (e.g. pickup landmark details, AC on)"
               placeholderTextColor={c.textMuted}
               multiline
               numberOfLines={3}
@@ -573,24 +900,31 @@ export default function PostTripScreen() {
           </View>
 
           <AppButton
-            label={loading ? 'Posting…' : 'Post trip 🚗'}
+            label={loading ? 'Publishing…' : addReturnTrip ? 'Publish Outbound & Return 🚗' : 'Publish Ride 🚗'}
             onPress={handlePost}
             loading={loading}
             variant="primary"
+            disabled={priceZone.zone === 'red'}
             style={{ marginTop: 8, marginBottom: 40 }}
           />
         </ScrollView>
       </KeyboardAvoidingView>
 
-      {/* Pure-JS Date / Time Picker Modal */}
+      {/* Date / Time Picker Modal */}
       <Modal visible={!!showPicker} transparent animationType="slide">
         <View style={styles.pickerOverlay}>
           <View style={[styles.pickerSheet, { backgroundColor: c.surface }]}>
             <Text style={[styles.pickerTitle, { color: c.text }]}>
-              {showPicker === 'date' ? '📅 Pick date' : '🕐 Pick time'}
+              {showPicker === 'date'
+                ? '📅 Outbound date'
+                : showPicker === 'time'
+                ? '🕐 Outbound time'
+                : showPicker === 'ret_date'
+                ? '📅 Return date'
+                : '🕐 Return time'}
             </Text>
 
-            {showPicker === 'date' && (
+            {(showPicker === 'date' || showPicker === 'ret_date') && (
               <View style={styles.pickerRow}>
                 <TouchableOpacity style={[styles.adjBtn, { borderColor: c.border }]} onPress={() => adjustDate(-1)}>
                   <Text style={[styles.adjText, { color: c.text }]}>‹ Prev</Text>
@@ -609,9 +943,8 @@ export default function PostTripScreen() {
               </View>
             )}
 
-            {showPicker === 'time' && (
+            {(showPicker === 'time' || showPicker === 'ret_time') && (
               <View style={styles.pickerRow}>
-                {/* Hour */}
                 <View style={styles.timeUnit}>
                   <TouchableOpacity style={[styles.adjCircle, { borderColor: c.accent }]} onPress={() => adjustHour(1)}>
                     <Text style={[styles.adjCircleText, { color: c.accent }]}>＋</Text>
@@ -625,7 +958,6 @@ export default function PostTripScreen() {
                   <Text style={[styles.timeLabel, { color: c.textMuted }]}>Hour</Text>
                 </View>
                 <Text style={[styles.pickerBig, { color: c.text, alignSelf: 'center', marginBottom: 24 }]}>:</Text>
-                {/* Minute */}
                 <View style={styles.timeUnit}>
                   <TouchableOpacity style={[styles.adjCircle, { borderColor: c.accent }]} onPress={() => adjustMinute(5)}>
                     <Text style={[styles.adjCircleText, { color: c.accent }]}>＋</Text>
@@ -677,9 +1009,7 @@ const styles = StyleSheet.create({
   row: { flexDirection: 'row', gap: 10 },
   pickerBtn: { borderRadius: 10, borderWidth: 1, padding: 12, gap: 4 },
   pickerValue: { fontSize: 15, fontWeight: '600' },
-  inputBox: { borderRadius: 10, borderWidth: 1, padding: 10, gap: 4 },
   inputLabel: { fontSize: 11, fontWeight: '600' },
-  textInput: { fontSize: 15, fontWeight: '500' },
   hint: { fontSize: 12 },
   vehicleChip: {
     borderRadius: 20, borderWidth: 1,
@@ -689,12 +1019,44 @@ const styles = StyleSheet.create({
   noVehicleText: { fontSize: 13, textAlign: 'center', fontWeight: '500' },
   toggleRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
   toggleLabel: { fontSize: 14, fontWeight: '600' },
-  notesInput: { borderRadius: 10, borderWidth: 1, padding: 12, fontSize: 14, minHeight: 80, textAlignVertical: 'top' },
-  // Fare estimate card
-  estimateBox: { borderRadius: 12, borderWidth: 1, padding: 12, gap: 8 },
-  estimateTitle: { fontSize: 12, fontWeight: '700' },
-  estimateAmt: { fontSize: 20, fontWeight: '800' },
-  estimateLabel: { fontSize: 10, fontWeight: '600', marginTop: 2 },
+  seatPills: { flexDirection: 'row', gap: 8 },
+  seatPill: {
+    width: 36, height: 36, borderRadius: 18, borderWidth: 1,
+    alignItems: 'center', justifyContent: 'center',
+  },
+  // Price stepper
+  priceStepperRow: {
+    flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12,
+  },
+  priceStepBtn: {
+    paddingHorizontal: 16, paddingVertical: 12, borderRadius: 12, borderWidth: 1,
+  },
+  priceStepText: { fontSize: 15, fontWeight: '700' },
+  priceCenterBox: { flex: 1, alignItems: 'center' },
+  priceBig: { fontSize: 32, fontWeight: '900' },
+  zoneBanner: {
+    borderRadius: 10, borderWidth: 1, padding: 10,
+  },
+  zoneText: { fontSize: 12, fontWeight: '700', textAlign: 'center', lineHeight: 17 },
+  rangeRow: {
+    flexDirection: 'row', borderRadius: 10, paddingVertical: 10, paddingHorizontal: 8,
+  },
+  rangeCol: { flex: 1, alignItems: 'center' },
+  rangeAmt: { fontSize: 14, fontWeight: '800' },
+  rangeLbl: { fontSize: 10, fontWeight: '600', marginTop: 2 },
+  // Booking mode
+  modeOption: {
+    flex: 1, borderRadius: 12, borderWidth: 1.5, padding: 12, gap: 4,
+  },
+  modeTitle: { fontSize: 14, fontWeight: '800' },
+  modeDesc: { fontSize: 11, lineHeight: 15 },
+  // Prefs
+  prefSubLabel: { fontSize: 12, fontWeight: '600' },
+  chipRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  prefChip: {
+    borderRadius: 20, borderWidth: 1, paddingHorizontal: 12, paddingVertical: 7,
+  },
+  notesInput: { borderRadius: 10, borderWidth: 1, padding: 12, fontSize: 14, minHeight: 75, textAlignVertical: 'top' },
   // Picker modal
   pickerOverlay: {
     flex: 1, backgroundColor: 'rgba(0,0,0,0.5)',

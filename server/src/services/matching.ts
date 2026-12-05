@@ -1,5 +1,5 @@
 /**
- * Phase 7 + Ride Polishing — Matching Engine
+ * Phase 7 + Ride Polishing + BlaBlaCar Parity — Matching Engine
  *
  * Turns a passenger's pickup/dropoff request into a ranked list of open trips.
  * Uses PostGIS corridor search (1.5km default corridor, ±90 min departure window,
@@ -32,7 +32,6 @@ function loadWeights(): RankingWeights {
 
 let _weights = loadWeights();
 
-// Watch for changes — zero-restart hot reload
 if (fs.existsSync(WEIGHTS_PATH)) {
   fs.watch(WEIGHTS_PATH, () => {
     try {
@@ -45,6 +44,15 @@ if (fs.existsSync(WEIGHTS_PATH)) {
 export function currentWeights(): RankingWeights { return _weights; }
 
 // ── Types ─────────────────────────────────────────────────────────────────────
+export interface TripPreferences {
+  chat: 'quiet' | 'friendly' | 'chatty';
+  smoking: boolean;
+  pets: boolean;
+  music: boolean;
+  luggage: 'small' | 'medium' | 'large';
+  spare_helmet: boolean;
+}
+
 export interface SearchParams {
   pickup_lat: number;
   pickup_lng: number;
@@ -58,6 +66,7 @@ export interface SearchParams {
   women_only?: boolean;
   community_id?: string | null;
   vehicle_type?: string | null;
+  instant_only?: boolean;
   /** Passenger gender for preference scoring (optional) */
   passenger_gender?: string | null;
   /** Passenger user ID — used to filter blocked users */
@@ -67,7 +76,7 @@ export interface SearchParams {
 export interface SmartPickup {
   lat: number;
   lng: number;
-  /** Nearest landmark name within 200 m, or null */
+  /** Nearest landmark name within 350 m, or null */
   landmark: string | null;
 }
 
@@ -76,18 +85,27 @@ export interface MatchResult {
   rider_id: string;
   rider_name: string;
   trust_score: number;
+  rider_avg_rating: number;
+  rider_total_trips: number;
   departure_time: string;
   origin_label: string;
   destination_label: string;
   seats_available: number;
+  seats_total: number;
   fare_set: number | null;
+  fare_per_seat: number | null;
   fare_cap: number;
   pro_rata_fare_set: number | null;
   pro_rata_fare_cap: number;
   sub_leg_distance_km: number;
+  total_distance_km: number;
+  duration_mins: number;
   walking_distance_m: number;
   relative_time_badge: string;
   is_women_only: boolean;
+  instant_book: boolean;
+  max_two_in_back: boolean;
+  prefs: TripPreferences;
   vehicle_type: string;
   vehicle_make: string;
   vehicle_model: string;
@@ -115,13 +133,22 @@ SELECT
   t.rider_id,
   u.name                AS rider_name,
   COALESCE(ts.score, 50)::numeric AS trust_score,
+  COALESCE(ts.avg_rating, 0)::numeric AS rider_avg_rating,
+  COALESCE(ts.total_trips, 0)::int AS rider_total_trips,
   t.depart_at           AS departure_time,
   t.origin_label,
   t.dest_label          AS destination_label,
   t.seats_available,
+  t.seats_total,
   t.fare_set,
+  t.fare_per_seat,
   t.fare_cap,
+  t.distance_m,
+  t.duration_s,
   t.is_women_only,
+  COALESCE(t.instant_book, false) AS instant_book,
+  COALESCE(t.max_two_in_back, false) AS max_two_in_back,
+  COALESCE(t.prefs, '{"chat":"friendly","smoking":false,"pets":false,"music":true,"luggage":"medium","spare_helmet":false}'::jsonb) AS prefs,
   t.community_id,
   t.notes,
   COALESCE(t.stopovers, '[]'::jsonb) AS stopovers,
@@ -191,6 +218,7 @@ WHERE t.status = 'open'
     UNION
     SELECT blocker_id FROM blocked_users WHERE blocked_id = $12::uuid
   ))
+  AND ($13 = false OR COALESCE(t.instant_book, false) = true)
 ORDER BY t.depart_at
 LIMIT 50
 `;
@@ -218,14 +246,12 @@ async function nearestLandmark(lat: number, lng: number): Promise<string | null>
 
 // ── Scoring helpers ───────────────────────────────────────────────────────────
 
-/** Gaussian decay: score=1 at Δt=0, ~0.6 at Δt=σ, ~0.14 at Δt=2σ */
 function gaussianTimeFit(tripTime: Date, requestedTime: Date, sigmaMins = 30): number {
   const deltaMs = Math.abs(tripTime.getTime() - requestedTime.getTime());
   const deltaMins = deltaMs / 60_000;
   return Math.exp(-0.5 * Math.pow(deltaMins / sigmaMins, 2));
 }
 
-/** Linear penalty from 0 m (1.0) to radius_m (0.0) */
 function detourScore(detourM: number, radiusM: number): number {
   return Math.max(0, 1 - detourM / radiusM);
 }
@@ -253,7 +279,7 @@ export async function searchRides(params: SearchParams): Promise<MatchResult[]> 
     pickup_lat, pickup_lng, dropoff_lat, dropoff_lng,
     departure_time, seats = 1, radius_m = 1500, window_mins = 90,
     women_only = false, community_id = null, vehicle_type = null,
-    passenger_gender = null, passenger_id = null,
+    instant_only = false, passenger_gender = null, passenger_id = null,
   } = params;
 
   const earliest = new Date(departure_time.getTime() - window_mins * 60_000);
@@ -271,12 +297,12 @@ export async function searchRides(params: SearchParams): Promise<MatchResult[]> 
       women_only,                   // $10
       vehicle_type,                 // $11
       passenger_id,                 // $12
+      instant_only,                 // $13
     ],
   );
 
   const weights = currentWeights();
 
-  // Score and build results in parallel (landmark lookup)
   const results = await Promise.all(
     result.rows.map(async (row) => {
       const snapLat: number = Number(row.pickup_snap_lat);
@@ -292,10 +318,10 @@ export async function searchRides(params: SearchParams): Promise<MatchResult[]> 
       const detScore     = detourScore(detourM, radius_m);
       const tScore       = Math.min(1, Number(row.trust_score) / 100);
 
-      // Preference score: women-only preference vs passenger gender
       let prefScore = 0.5;
       if (passenger_gender === 'female' && row.is_women_only) prefScore = 1.0;
       else if (passenger_gender !== 'female' && !row.is_women_only) prefScore = 0.8;
+      if (row.instant_book) prefScore = Math.min(1, prefScore + 0.15);
 
       const totalScore =
         overlapScore * weights.route_overlap +
@@ -304,7 +330,6 @@ export async function searchRides(params: SearchParams): Promise<MatchResult[]> 
         tScore       * weights.trust +
         prefScore    * weights.preferences;
 
-      // Nearest landmark for pickup and dropoff
       const [pickupLm, dropoffLm] = await Promise.all([
         nearestLandmark(snapLat, snapLng),
         nearestLandmark(dropSnapLat, dropSnapLng),
@@ -313,34 +338,59 @@ export async function searchRides(params: SearchParams): Promise<MatchResult[]> 
       const subLegKm = Number(row.sub_leg_distance_km) || 0;
       const walkingM = Math.round(detourM);
 
-      // Pro-rata fare calculations (THE MONEY RULE: cost split by actual sub-leg fraction)
-      const seatDenominator = Number(row.seats_available) + 1;
-      const fullCapPerSeat = Number(row.fare_cap) / seatDenominator;
-      const proRataFareCap = Math.ceil(fullCapPerSeat * rawOverlap);
+      // Pro-rata per-seat calculations (THE MONEY RULE: never exceeds sub-leg cap)
+      const seatsTotal = Math.max(1, Number(row.seats_total) || 1);
+      const perSeatCapFull = Number(row.fare_cap) / seatsTotal;
+      const proRataFareCap = Math.max(5, Math.ceil(perSeatCapFull * rawOverlap));
+
+      const perSeatSetFull =
+        row.fare_per_seat != null
+          ? Number(row.fare_per_seat)
+          : row.fare_set != null
+          ? Number(row.fare_set) / seatsTotal
+          : null;
 
       let proRataFareSet: number | null = null;
-      if (row.fare_set != null) {
-        const fullSetPerSeat = Number(row.fare_set) / seatDenominator;
-        proRataFareSet = Math.ceil(fullSetPerSeat * rawOverlap);
+      if (perSeatSetFull != null) {
+        proRataFareSet = Math.min(proRataFareCap, Math.max(5, Math.round(perSeatSetFull * rawOverlap)));
       }
+
+      const defaultPrefs: TripPreferences = {
+        chat: 'friendly',
+        smoking: false,
+        pets: false,
+        music: true,
+        luggage: 'medium',
+        spare_helmet: false,
+      };
+      const rawPrefs = (row.prefs ?? {}) as Partial<TripPreferences>;
 
       return {
         trip_id:              row.trip_id as string,
         rider_id:             row.rider_id as string,
         rider_name:           row.rider_name as string,
         trust_score:          Number(row.trust_score),
+        rider_avg_rating:     Number(row.rider_avg_rating) || 0,
+        rider_total_trips:    Number(row.rider_total_trips) || 0,
         departure_time:       tripDepart.toISOString(),
         origin_label:         row.origin_label as string,
         destination_label:    row.destination_label as string,
         seats_available:      Number(row.seats_available),
+        seats_total:          seatsTotal,
         fare_set:             row.fare_set != null ? Number(row.fare_set) : null,
+        fare_per_seat:        perSeatSetFull != null ? Math.round(perSeatSetFull) : null,
         fare_cap:             Number(row.fare_cap),
         pro_rata_fare_set:    proRataFareSet,
         pro_rata_fare_cap:    proRataFareCap,
         sub_leg_distance_km:  subLegKm,
+        total_distance_km:    Math.round(((Number(row.distance_m) || 0) / 1000) * 10) / 10,
+        duration_mins:        Math.round((Number(row.duration_s) || 0) / 60),
         walking_distance_m:   walkingM,
         relative_time_badge:  getRelativeTimeBadge(tripDepart, departure_time),
         is_women_only:        Boolean(row.is_women_only),
+        instant_book:         Boolean(row.instant_book),
+        max_two_in_back:      Boolean(row.max_two_in_back),
+        prefs:                { ...defaultPrefs, ...rawPrefs },
         vehicle_type:         row.vehicle_type as string,
         vehicle_make:         row.vehicle_make as string,
         vehicle_model:        row.vehicle_model as string,
@@ -370,6 +420,5 @@ export async function searchRides(params: SearchParams): Promise<MatchResult[]> 
     }),
   );
 
-  // Sort by score descending
   return results.sort((a, b) => b.score - a.score);
 }

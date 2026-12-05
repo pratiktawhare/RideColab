@@ -31,6 +31,7 @@ function DriverTripCard({
   bookings,
   onAccept,
   onDecline,
+  onStartTrip,
   actionLoadingId,
   c,
   router,
@@ -39,6 +40,7 @@ function DriverTripCard({
   bookings: Booking[];
   onAccept: (id: string) => void;
   onDecline: (id: string) => void;
+  onStartTrip: (trip: Trip, activeBookingId?: string) => void;
   actionLoadingId: string | null;
   c: Record<string, string>;
   router: ReturnType<typeof useRouter>;
@@ -84,7 +86,10 @@ function DriverTripCard({
         <View style={styles.headerLeft}>
           <Text style={[styles.tripDateText, { color: c.accent }]}>🗓️ {dateStr}</Text>
           {trip.vehicle_name ? (
-            <Text style={[styles.vehicleSubText, { color: c.textSecondary }]}>🚗 {trip.vehicle_name}</Text>
+            <Text style={[styles.vehicleSubText, { color: c.textSecondary }]}>
+              🚗 {trip.vehicle_name} · ₹{trip.fare_per_seat != null ? Math.round(trip.fare_per_seat) : Math.round(trip.fare_set / Math.max(1, trip.seats_total))}/seat
+              {trip.instant_book ? ' · ⚡ Instant' : ''}
+            </Text>
           ) : null}
         </View>
         <View style={[styles.seatGauge, { backgroundColor: bookedSeats >= trip.seats_total ? '#FEF2F2' : c.accentMuted }]}>
@@ -123,31 +128,50 @@ function DriverTripCard({
         </View>
       )}
 
-      {/* Driver Actions: Start Ride + Turn-by-Turn Navigation */}
-      <View style={styles.driverActionRow}>
-        <TouchableOpacity
-          style={[styles.actionBtn, { backgroundColor: c.accent }]}
-          onPress={() => {
-            const activeBooking = acceptedPassengers[0] ?? bookings[0];
-            router.push({
-              pathname: '/live-ride',
-              params: {
-                tripId: trip.id,
-                ...(activeBooking ? { bookingId: activeBooking.id } : {}),
-              },
-            });
-          }}
-        >
-          <Text style={styles.actionBtnText}>🚗 Live Ride</Text>
-        </TouchableOpacity>
+      {/* Driver Actions: Start Ride / Live Ride + Turn-by-Turn Navigation */}
+      {trip.status !== 'completed' && trip.status !== 'cancelled' && (
+        <View style={styles.driverActionRow}>
+          {trip.status === 'in_progress' ? (
+            <TouchableOpacity
+              style={[styles.actionBtn, { backgroundColor: c.accent }]}
+              onPress={() => {
+                const activeBooking = acceptedPassengers[0] ?? bookings[0];
+                router.push({
+                  pathname: '/live-ride',
+                  params: {
+                    tripId: trip.id,
+                    ...(activeBooking ? { bookingId: activeBooking.id } : {}),
+                  },
+                });
+              }}
+            >
+              <Text style={styles.actionBtnText}>📍 Live Ride</Text>
+            </TouchableOpacity>
+          ) : (
+            <TouchableOpacity
+              style={[styles.actionBtn, { backgroundColor: '#10B981' }]}
+              onPress={() => {
+                const activeBooking = acceptedPassengers[0] ?? bookings[0];
+                onStartTrip(trip, activeBooking?.id);
+              }}
+              disabled={actionLoadingId === trip.id}
+            >
+              {actionLoadingId === trip.id ? (
+                <ActivityIndicator size="small" color="#fff" />
+              ) : (
+                <Text style={styles.actionBtnText}>🚗 Start Ride</Text>
+              )}
+            </TouchableOpacity>
+          )}
 
-        <TouchableOpacity
-          style={[styles.actionBtnSecondary, { borderColor: c.accent, backgroundColor: c.accentMuted }]}
-          onPress={openNavigation}
-        >
-          <Text style={[styles.actionBtnSecondaryText, { color: c.accent }]}>🗺️ Navigate</Text>
-        </TouchableOpacity>
-      </View>
+          <TouchableOpacity
+            style={[styles.actionBtnSecondary, { borderColor: c.accent, backgroundColor: c.accentMuted }]}
+            onPress={openNavigation}
+          >
+            <Text style={[styles.actionBtnSecondaryText, { color: c.accent }]}>🗺️ Navigate</Text>
+          </TouchableOpacity>
+        </View>
+      )}
 
       {/* Nested Passenger Requests Accordion Header */}
       <TouchableOpacity
@@ -430,6 +454,25 @@ export default function ActivityScreen() {
 
   const onRefresh = () => { setRefreshing(true); loadData(true); };
 
+  const handleStartTrip = async (trip: Trip, activeBookingId?: string) => {
+    setActionLoadingId(trip.id);
+    try {
+      await tripsApi.start(trip.id);
+      await loadData(true);
+      router.push({
+        pathname: '/live-ride',
+        params: {
+          tripId: trip.id,
+          ...(activeBookingId ? { bookingId: activeBookingId } : {}),
+        },
+      });
+    } catch (e) {
+      Alert.alert('Error', (e as Error).message ?? 'Failed to start trip');
+    } finally {
+      setActionLoadingId(null);
+    }
+  };
+
   const handleAccept = async (bookingId: string) => {
     setActionLoadingId(bookingId);
     try {
@@ -655,6 +698,7 @@ export default function ActivityScreen() {
               bookings={item.bookings}
               onAccept={handleAccept}
               onDecline={handleDecline}
+              onStartTrip={handleStartTrip}
               actionLoadingId={actionLoadingId}
               c={c}
               router={router}

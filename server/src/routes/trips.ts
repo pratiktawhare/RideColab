@@ -5,6 +5,8 @@ import { query, withTransaction } from '~/db/pool';
 import { getRoute } from '~/services/routing';
 import { calculateFareCap, checkWeeklyLimit, incrementWeeklyTrips, getSuggestedStopovers } from '~/services/trips';
 import { checkPostingSuspended } from '~/services/bookings';
+import { sendPushToUser } from '~/services/notifications';
+import { clearTripLocations } from '~/services/live';
 import { logger } from '~/utils/logger';
 
 const router = Router();
@@ -18,6 +20,15 @@ const StopoverSchema = z.object({
   est_offset_mins: z.number().optional(),
 });
 
+const PrefsSchema = z.object({
+  chat:         z.enum(['quiet', 'friendly', 'chatty']).default('friendly'),
+  smoking:      z.boolean().default(false),
+  pets:         z.boolean().default(false),
+  music:        z.boolean().default(true),
+  luggage:      z.enum(['small', 'medium', 'large']).default('medium'),
+  spare_helmet: z.boolean().default(false),
+});
+
 const CreateTripSchema = z.object({
   origin_label:      z.string().min(1),
   origin_lat:        z.number().min(-90).max(90),
@@ -25,9 +36,10 @@ const CreateTripSchema = z.object({
   dest_label:        z.string().min(1),
   dest_lat:          z.number().min(-90).max(90),
   dest_lng:          z.number().min(-180).max(180),
-  depart_at:         z.string().datetime({ offset: true }).or(z.string().min(1)), // ISO string
+  depart_at:         z.string().datetime({ offset: true }).or(z.string().min(1)),
   seats_total:       z.number().int().min(1).max(6),
-  fare_set:          z.number().min(0),
+  fare_set:          z.number().min(0).optional(),
+  fare_per_seat:     z.number().min(0).optional(),
   vehicle_id:        z.string().uuid(),
   community_id:      z.string().uuid().optional(),
   is_recurring:      z.boolean().default(false),
@@ -36,13 +48,23 @@ const CreateTripSchema = z.object({
   is_women_only:     z.boolean().default(false),
   stopovers:         z.array(StopoverSchema).optional().default([]),
   corridor_radius_m: z.number().int().min(500).max(5000).optional().default(1500),
+  instant_book:      z.boolean().default(false),
+  max_two_in_back:   z.boolean().default(false),
+  prefs:             PrefsSchema.optional(),
+  return_depart_at:  z.string().datetime({ offset: true }).or(z.string().min(1)).optional(),
+}).refine((d) => d.fare_per_seat !== undefined || d.fare_set !== undefined, {
+  message: 'Either fare_per_seat or fare_set must be provided',
 });
 
 const UpdateTripSchema = z.object({
-  depart_at:    z.string().optional(),
-  seats_total:  z.number().int().min(1).max(6).optional(),
-  fare_set:     z.number().min(0).optional(),
-  notes:        z.string().max(500).optional(),
+  depart_at:       z.string().optional(),
+  seats_total:     z.number().int().min(1).max(6).optional(),
+  fare_set:        z.number().min(0).optional(),
+  fare_per_seat:   z.number().min(0).optional(),
+  notes:           z.string().max(500).optional(),
+  instant_book:    z.boolean().optional(),
+  max_two_in_back: z.boolean().optional(),
+  prefs:           PrefsSchema.optional(),
 }).refine((d) => Object.keys(d).length > 0, { message: 'At least one field required' });
 
 // ── Helper: fetch trip with auth check ────────────────────────
@@ -59,6 +81,7 @@ async function fetchTripForRider(tripId: string, riderId: string) {
     distance_m: number;
     seats_total: number;
     fare_set: number;
+    fare_per_seat: number | null;
     fare_cap: number;
   }>(
     `SELECT * FROM trips WHERE id = $1`,
@@ -130,7 +153,7 @@ router.post('/', authenticate, async (req: Request, res: Response, next: NextFun
     }
 
     // 2. Verify vehicle belongs to rider
-    const vehicleCheck = await query(
+    const vehicleCheck = await query<{ id: string }>(
       `SELECT id FROM vehicles WHERE id = $1 AND user_id = $2 AND is_active = true`,
       [data.vehicle_id, riderId],
     );
@@ -161,15 +184,27 @@ router.post('/', authenticate, async (req: Request, res: Response, next: NextFun
     // 4. Calculate fare cap — THE MONEY RULE
     const fareData = await calculateFareCap(data.vehicle_id, route.distance_m, data.seats_total);
 
-    if (data.fare_set > fareData.cap) {
+    const effectiveFarePerSeat =
+      data.fare_per_seat !== undefined
+        ? Math.round(data.fare_per_seat * 100) / 100
+        : Math.round(((data.fare_set ?? 0) / Math.max(1, data.seats_total)) * 100) / 100;
+
+    const effectiveFareSet =
+      data.fare_per_seat !== undefined
+        ? Math.round(effectiveFarePerSeat * data.seats_total * 100) / 100
+        : Math.round((data.fare_set ?? 0) * 100) / 100;
+
+    if (effectiveFarePerSeat > fareData.per_seat_cap + 0.01 || effectiveFareSet > fareData.cap + 0.01) {
       res.status(422).json({
         success: false,
         error: {
           code: 'FARE_CAP_EXCEEDED',
-          message: `fare_set (₹${data.fare_set}) exceeds the calculated cap (₹${fareData.cap.toFixed(2)}). Riders cannot charge more than real trip cost.`,
+          message: `Fare per seat (₹${effectiveFarePerSeat}) exceeds the calculated limit (₹${fareData.per_seat_cap.toFixed(0)}/seat, trip cap ₹${fareData.cap.toFixed(0)}). Riders cannot charge more than real trip cost.`,
           details: {
-            fare_set: data.fare_set,
+            fare_set: effectiveFareSet,
+            fare_per_seat: effectiveFarePerSeat,
             fare_cap: fareData.cap,
+            per_seat_cap: fareData.per_seat_cap,
             distance_km: (route.distance_m / 1000).toFixed(1),
           },
         },
@@ -177,8 +212,36 @@ router.post('/', authenticate, async (req: Request, res: Response, next: NextFun
       return;
     }
 
-    // 5. Create trip + increment counter in a transaction
-    const tripId = await withTransaction(async (client) => {
+    const prefsObj = data.prefs ?? {
+      chat: 'friendly',
+      smoking: false,
+      pets: false,
+      music: true,
+      luggage: 'medium',
+      spare_helmet: false,
+    };
+
+    // Optional return route computation if return_depart_at is supplied
+    let returnRoute = null;
+    let returnFareData = null;
+    if (data.return_depart_at) {
+      const reversedStops = [...data.stopovers]
+        .reverse()
+        .map((s, idx) => ({ ...s, order: idx + 1 }));
+      returnRoute = await getRoute(
+        data.dest_lat,
+        data.dest_lng,
+        data.origin_lat,
+        data.origin_lng,
+        reversedStops,
+      );
+      if (returnRoute) {
+        returnFareData = await calculateFareCap(data.vehicle_id, returnRoute.distance_m, data.seats_total);
+      }
+    }
+
+    // 5. Create trip (and optional return trip) + increment counter in a transaction
+    const { tripId, returnTripId } = await withTransaction(async (client) => {
       const insertRes = await client.query<{ id: string }>(
         `INSERT INTO trips (
           rider_id, vehicle_id,
@@ -186,15 +249,16 @@ router.post('/', authenticate, async (req: Request, res: Response, next: NextFun
           dest_label, dest_lat, dest_lng,
           route, distance_m, duration_s,
           depart_at, seats_total, seats_available,
-          fare_set, fare_cap, status,
-          community_id, is_recurring, rrule, notes, is_women_only,
-          stopovers, corridor_radius_m
+          fare_set, fare_per_seat, fare_recommended_low, fare_recommended_high, fare_cap,
+          status, community_id, is_recurring, rrule, notes, is_women_only,
+          stopovers, corridor_radius_m, instant_book, max_two_in_back, prefs
         ) VALUES (
           $1,$2,$3,$4,$5,$6,$7,$8,
           ST_GeogFromText($9),$10,$11,
-          $12,$13,$13,$14,$15,'open',
-          $16,$17,$18,$19,$20,
-          $21,$22
+          $12,$13,$13,
+          $14,$15,$16,$17,$18,
+          'open',$19,$20,$21,$22,$23,
+          $24,$25,$26,$27,$28
         ) RETURNING id`,
         [
           riderId,
@@ -210,7 +274,10 @@ router.post('/', authenticate, async (req: Request, res: Response, next: NextFun
           route.duration_s,
           data.depart_at,
           data.seats_total,
-          data.fare_set,
+          effectiveFareSet,
+          effectiveFarePerSeat,
+          fareData.per_seat_recommended_low,
+          fareData.per_seat_recommended_high,
           fareData.cap,
           data.community_id ?? null,
           data.is_recurring,
@@ -219,14 +286,83 @@ router.post('/', authenticate, async (req: Request, res: Response, next: NextFun
           data.is_women_only,
           JSON.stringify(data.stopovers),
           data.corridor_radius_m,
+          data.instant_book,
+          data.max_two_in_back,
+          JSON.stringify(prefsObj),
         ],
       );
 
+      const newTripId = insertRes.rows[0]!.id;
       await incrementWeeklyTrips(riderId, client);
-      return insertRes.rows[0]!.id;
+
+      let newReturnTripId: string | null = null;
+      if (data.return_depart_at && returnRoute && returnFareData) {
+        const reversedStops = [...data.stopovers]
+          .reverse()
+          .map((s, idx) => ({ ...s, order: idx + 1 }));
+        const retPerSeat = Math.min(effectiveFarePerSeat, returnFareData.per_seat_cap);
+        const retFareSet = Math.round(retPerSeat * data.seats_total * 100) / 100;
+
+        const retRes = await client.query<{ id: string }>(
+          `INSERT INTO trips (
+            rider_id, vehicle_id,
+            origin_label, origin_lat, origin_lng,
+            dest_label, dest_lat, dest_lng,
+            route, distance_m, duration_s,
+            depart_at, seats_total, seats_available,
+            fare_set, fare_per_seat, fare_recommended_low, fare_recommended_high, fare_cap,
+            status, community_id, is_recurring, rrule, notes, is_women_only,
+            stopovers, corridor_radius_m, instant_book, max_two_in_back, prefs, return_trip_id
+          ) VALUES (
+            $1,$2,$3,$4,$5,$6,$7,$8,
+            ST_GeogFromText($9),$10,$11,
+            $12,$13,$13,
+            $14,$15,$16,$17,$18,
+            'open',$19,$20,$21,$22,$23,
+            $24,$25,$26,$27,$28,$29
+          ) RETURNING id`,
+          [
+            riderId,
+            data.vehicle_id,
+            data.dest_label,
+            data.dest_lat,
+            data.dest_lng,
+            data.origin_label,
+            data.origin_lat,
+            data.origin_lng,
+            returnRoute.route_wkt,
+            returnRoute.distance_m,
+            returnRoute.duration_s,
+            data.return_depart_at,
+            data.seats_total,
+            retFareSet,
+            retPerSeat,
+            returnFareData.per_seat_recommended_low,
+            returnFareData.per_seat_recommended_high,
+            returnFareData.cap,
+            data.community_id ?? null,
+            data.is_recurring,
+            data.rrule ?? null,
+            data.notes ?? null,
+            data.is_women_only,
+            JSON.stringify(reversedStops),
+            data.corridor_radius_m,
+            data.instant_book,
+            data.max_two_in_back,
+            JSON.stringify(prefsObj),
+            newTripId,
+          ],
+        );
+
+        newReturnTripId = retRes.rows[0]!.id;
+        await client.query(`UPDATE trips SET return_trip_id = $1 WHERE id = $2`, [newReturnTripId, newTripId]);
+        await incrementWeeklyTrips(riderId, client);
+      }
+
+      return { tripId: newTripId, returnTripId: newReturnTripId };
     });
 
-    logger.info({ tripId, riderId, fare_set: data.fare_set, fare_cap: fareData.cap }, 'trip created');
+    logger.info({ tripId, returnTripId, riderId, fare_per_seat: effectiveFarePerSeat, fare_cap: fareData.cap }, 'trip created');
 
     const tripRes = await query(`SELECT * FROM trips WHERE id = $1`, [tripId]);
 
@@ -236,6 +372,7 @@ router.post('/', authenticate, async (req: Request, res: Response, next: NextFun
         ...tripRes.rows[0],
         fare_estimate: fareData,
         route_source: route.source,
+        return_trip_id: returnTripId,
       },
     });
   } catch (err) {
@@ -301,6 +438,8 @@ router.get('/mine', authenticate, async (req: Request, res: Response, next: Next
     const trips = await query(
       `SELECT t.*,
               vc.make || ' ' || vc.model AS vehicle_name,
+              vc.type AS vehicle_type,
+              COALESCE(t.stopovers, '[]'::jsonb) AS stopovers,
               (SELECT COUNT(*) FROM bookings b WHERE b.trip_id = t.id AND b.status != 'cancelled') AS bookings_count
        FROM trips t
        LEFT JOIN vehicles v  ON v.id = t.vehicle_id
@@ -346,11 +485,15 @@ router.get('/:id', authenticate, async (req: Request, res: Response, next: NextF
               vc.fuel_type,
               u.name AS rider_name,
               u.gender AS rider_gender,
+              COALESCE(ts.score, 50) AS rider_trust,
+              COALESCE(ts.avg_rating, 0) AS rider_avg_rating,
+              COALESCE(ts.total_trips, 0) AS rider_total_trips,
               (SELECT COUNT(*) FROM bookings b WHERE b.trip_id = t.id AND b.status != 'cancelled') AS bookings_count
        FROM trips t
        LEFT JOIN vehicles v  ON v.id = t.vehicle_id
        LEFT JOIN vehicle_catalog vc ON vc.id = v.catalog_id
        LEFT JOIN users u ON u.id = t.rider_id
+       LEFT JOIN trust_scores ts ON ts.user_id = t.rider_id
        WHERE t.id = $1`,
       [req.params.id],
     );
@@ -364,6 +507,131 @@ router.get('/:id', authenticate, async (req: Request, res: Response, next: NextF
     }
 
     res.json({ success: true, data: res2.rows[0] });
+  } catch (err) {
+    next(err);
+  }
+});
+
+/**
+ * POST /trips/:id/start — Driver marks the trip as started (in_progress)
+ */
+router.post('/:id/start', authenticate, async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const riderId = req.user!.sub;
+    const tripId = req.params['id'] ?? '';
+    const trip = await fetchTripForRider(tripId, riderId);
+
+    if (!trip) {
+      res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'Trip not found' } });
+      return;
+    }
+
+    if (trip.status === 'in_progress') {
+      res.json({ success: true, data: trip });
+      return;
+    }
+
+    if (!['open', 'full'].includes(trip.status)) {
+      res.status(409).json({
+        success: false,
+        error: { code: 'INVALID_STATUS', message: `Cannot start trip in '${trip.status}' status` },
+      });
+      return;
+    }
+
+    const updatedRes = await query(
+      `UPDATE trips SET status = 'in_progress', started_at = NOW(), updated_at = NOW()
+       WHERE id = $1 RETURNING *`,
+      [tripId],
+    );
+
+    // Notify accepted passengers that driver has started the journey
+    const paxRes = await query<{ passenger_id: string; id: string; dest_label: string }>(
+      `SELECT b.passenger_id, b.id, t.dest_label
+       FROM bookings b JOIN trips t ON t.id = b.trip_id
+       WHERE b.trip_id = $1 AND b.status = 'accepted'`,
+      [tripId],
+    );
+    for (const pax of paxRes.rows) {
+      sendPushToUser(
+        pax.passenger_id,
+        '🚗 Driver is on the way!',
+        `Your ride to ${pax.dest_label} has started. Open Live Ride to track location and view your Boarding OTP.`,
+        { bookingId: pax.id, screen: 'live-ride' },
+      ).catch(() => {});
+    }
+
+    res.json({ success: true, data: updatedRes.rows[0] });
+  } catch (err) {
+    next(err);
+  }
+});
+
+/**
+ * POST /trips/:id/complete — Driver completes entire trip & all active passenger bookings
+ */
+router.post('/:id/complete', authenticate, async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const riderId = req.user!.sub;
+    const tripId = req.params['id'] ?? '';
+    const trip = await fetchTripForRider(tripId, riderId);
+
+    if (!trip) {
+      res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'Trip not found' } });
+      return;
+    }
+
+    if (trip.status === 'completed') {
+      res.json({ success: true, data: trip });
+      return;
+    }
+
+    if (!['open', 'full', 'in_progress'].includes(trip.status)) {
+      res.status(409).json({
+        success: false,
+        error: { code: 'INVALID_STATUS', message: `Cannot complete trip in '${trip.status}' status` },
+      });
+      return;
+    }
+
+    const { updatedTrip, completedBookings } = await withTransaction(async (client) => {
+      const tRes = await client.query(
+        `UPDATE trips SET status = 'completed', completed_at = NOW(), updated_at = NOW()
+         WHERE id = $1 RETURNING *`,
+        [tripId],
+      );
+
+      const bRes = await client.query<{ id: string; passenger_id: string }>(
+        `UPDATE bookings
+         SET status = 'completed', completed_at = NOW(), updated_at = NOW()
+         WHERE trip_id = $1 AND status IN ('accepted', 'started')
+         RETURNING id, passenger_id`,
+        [tripId],
+      );
+
+      await client.query(
+        `UPDATE users SET weekly_trips_used = weekly_trips_used + 1 WHERE id = $1`,
+        [riderId],
+      );
+
+      return { updatedTrip: tRes.rows[0], completedBookings: bRes.rows };
+    });
+
+    // DPDP compliance: delete live location points after trip ends
+    clearTripLocations(tripId).catch((err) =>
+      logger.error({ err, tripId }, 'Failed to clear live locations on trip complete'),
+    );
+
+    for (const b of completedBookings) {
+      sendPushToUser(
+        b.passenger_id,
+        '🏁 Ride Completed!',
+        'You have arrived. Please settle your shared contribution directly with your driver and leave a rating.',
+        { bookingId: b.id, screen: 'booking-detail' },
+      ).catch(() => {});
+    }
+
+    res.json({ success: true, data: updatedTrip });
   } catch (err) {
     next(err);
   }
@@ -411,18 +679,29 @@ router.patch('/:id', authenticate, async (req: Request, res: Response, next: Nex
 
     const updates = parsed.data;
 
-    // Re-verify fare cap if fare_set or seats_total changes
-    const newFareSet = updates.fare_set ?? Number(trip.fare_set);
-    const newSeats   = updates.seats_total ?? Number(trip.seats_total);
+    // Re-verify fare cap if fare or seats_total changes
+    const newSeats = updates.seats_total ?? Number(trip.seats_total);
+    let newFarePerSeat =
+      updates.fare_per_seat ??
+      (updates.fare_set !== undefined
+        ? Math.round((updates.fare_set / Math.max(1, newSeats)) * 100) / 100
+        : trip.fare_per_seat != null
+        ? Number(trip.fare_per_seat)
+        : Math.round((Number(trip.fare_set) / Math.max(1, newSeats)) * 100) / 100);
 
-    if (updates.fare_set !== undefined || updates.seats_total !== undefined) {
+    let newFareSet =
+      updates.fare_per_seat !== undefined
+        ? Math.round(newFarePerSeat * newSeats * 100) / 100
+        : (updates.fare_set ?? Math.round(newFarePerSeat * newSeats * 100) / 100);
+
+    if (updates.fare_set !== undefined || updates.fare_per_seat !== undefined || updates.seats_total !== undefined) {
       const fareData = await calculateFareCap(trip.vehicle_id, Number(trip.distance_m), newSeats);
-      if (newFareSet > fareData.cap) {
+      if (newFarePerSeat > fareData.per_seat_cap + 0.01 || newFareSet > fareData.cap + 0.01) {
         res.status(422).json({
           success: false,
           error: {
             code: 'FARE_CAP_EXCEEDED',
-            message: `fare_set (₹${newFareSet}) exceeds fare cap (₹${fareData.cap.toFixed(2)})`,
+            message: `fare_per_seat (₹${newFarePerSeat}) exceeds per-seat cap (₹${fareData.per_seat_cap.toFixed(0)})`,
           },
         });
         return;
@@ -441,13 +720,27 @@ router.patch('/:id', authenticate, async (req: Request, res: Response, next: Nex
       setClauses.push(`seats_total = $${idx++}`);
       params.push(updates.seats_total);
     }
-    if (updates.fare_set !== undefined) {
+    if (updates.fare_set !== undefined || updates.fare_per_seat !== undefined) {
       setClauses.push(`fare_set = $${idx++}`);
-      params.push(updates.fare_set);
+      params.push(newFareSet);
+      setClauses.push(`fare_per_seat = $${idx++}`);
+      params.push(newFarePerSeat);
     }
     if (updates.notes !== undefined) {
       setClauses.push(`notes = $${idx++}`);
       params.push(updates.notes);
+    }
+    if (updates.instant_book !== undefined) {
+      setClauses.push(`instant_book = $${idx++}`);
+      params.push(updates.instant_book);
+    }
+    if (updates.max_two_in_back !== undefined) {
+      setClauses.push(`max_two_in_back = $${idx++}`);
+      params.push(updates.max_two_in_back);
+    }
+    if (updates.prefs !== undefined) {
+      setClauses.push(`prefs = $${idx++}`);
+      params.push(JSON.stringify(updates.prefs));
     }
 
     params.push(req.params['id'] ?? '');

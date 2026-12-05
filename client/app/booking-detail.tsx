@@ -6,7 +6,7 @@
 import React, { useEffect, useState, useCallback, useRef } from 'react';
 import {
   View, Text, StyleSheet, ScrollView, TouchableOpacity,
-  TextInput, ActivityIndicator, Alert, Linking, KeyboardAvoidingView,
+  TextInput, ActivityIndicator, Alert, KeyboardAvoidingView,
   Platform, RefreshControl,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -38,14 +38,12 @@ export default function BookingDetailScreen() {
   const [refreshing, setRefreshing] = useState(false);
   const [msgText, setMsgText] = useState('');
   const [sending, setSending] = useState(false);
-  const [rideCode, setRideCode] = useState('');
-  const [rideCodeInput, setRideCodeInput] = useState('');
-  const [codeLoading, setCodeLoading] = useState(false);
   const [actionLoading, setActionLoading] = useState(false);
   const [cancelReason, setCancelReason] = useState('');
   const [showCancelInput, setShowCancelInput] = useState(false);
   const [boardingOtpInput, setBoardingOtpInput] = useState('');
   const [boardingLoading, setBoardingLoading] = useState(false);
+  const [ackLoading, setAckLoading] = useState(false);
   const scrollRef = useRef<ScrollView>(null);
 
   const isRider = booking?.rider_id === user?.id;
@@ -62,7 +60,6 @@ export default function BookingDetailScreen() {
       ]);
       setBooking(b);
       setMessages(msgs);
-      if (b.ride_code) setRideCode(b.ride_code);
     } catch (e) {
       Alert.alert('Error', (e as Error).message ?? 'Could not load booking');
     } finally {
@@ -100,31 +97,6 @@ export default function BookingDetailScreen() {
         },
       },
     ]);
-  };
-
-  const doGenerateCode = async () => {
-    if (!booking) return;
-    setCodeLoading(true);
-    try {
-      const res = await bookingApi.generateRideCode(booking.id);
-      setRideCode(res.ride_code);
-    } catch (e) { Alert.alert('Error', (e as Error).message); }
-    finally { setCodeLoading(false); }
-  };
-
-  const doStart = async () => {
-    if (!booking) return;
-    if (rideCodeInput.trim().length !== 6) {
-      Alert.alert('Enter 6-character ride code', 'Ask the passenger to show you their ride code.');
-      return;
-    }
-    setActionLoading(true);
-    try {
-      const updated = await bookingApi.startRide(booking.id, rideCodeInput.trim().toUpperCase());
-      setBooking(updated);
-      setRideCodeInput('');
-    } catch (e) { Alert.alert('Wrong code', (e as Error).message); }
-    finally { setActionLoading(false); }
   };
 
   const doComplete = async () => {
@@ -187,36 +159,17 @@ export default function BookingDetailScreen() {
     finally { setSending(false); }
   };
 
-  const doUpiPay = () => {
-    if (!booking?.fare_share) return;
-    const upiId = booking.rider_upi?.trim();
-    if (!upiId) {
-      Alert.alert(
-        'Rider UPI ID Not Set',
-        `The rider has not added a UPI ID yet.\n\nPlease pay ₹${Number(booking.fare_share).toFixed(0)} in cash or scan their UPI QR code directly.`,
-        [
-          {
-            text: 'Simulate Demo Payment',
-            onPress: () =>
-              Alert.alert(
-                'Demo Payment Successful ✅',
-                `Simulated payment of ₹${Number(booking.fare_share).toFixed(0)} sent to ${booking.rider_name ?? 'Rider'}.`,
-              ),
-          },
-          { text: 'OK', style: 'cancel' },
-        ],
-      );
-      return;
+  const doAcknowledgeCash = async () => {
+    if (!booking) return;
+    setAckLoading(true);
+    try {
+      await bookingApi.acknowledgeCash(booking.id);
+      await loadBooking(true);
+    } catch (e) {
+      Alert.alert('Error', (e as Error).message ?? 'Could not record settlement');
+    } finally {
+      setAckLoading(false);
     }
-
-    // UPI deep link — no money handled server-side
-    const upiUrl = `upi://pay?pa=${encodeURIComponent(upiId)}&pn=${encodeURIComponent(booking.rider_name ?? 'Rider')}&am=${Number(booking.fare_share).toFixed(2)}&cu=INR&tn=${encodeURIComponent('RideColab fuel cost share')}`;
-    Linking.openURL(upiUrl).catch(() =>
-      Alert.alert(
-        'UPI App Not Found',
-        `Could not open UPI app.\n\nYou can manually send ₹${Number(booking.fare_share).toFixed(0)} to:\n\n${upiId}`,
-      ),
-    );
   };
 
   if (loading) {
@@ -356,21 +309,23 @@ export default function BookingDetailScreen() {
             </TouchableOpacity>
           </View>
 
-          {/* ── Fare & Payment ── */}
+          {/* ── Contribution Amount (BlaBlaCar cash-only display) ── */}
           {booking.fare_share != null && (
             <View style={[styles.card, { backgroundColor: c.surface, borderColor: c.border }]}>
-              <Text style={[styles.cardTitle, { color: c.text }]}>Fare Share</Text>
+              <Text style={[styles.cardTitle, { color: c.text }]}>Shared Cost Contribution</Text>
               <Text style={[styles.fareAmount, { color: c.accent }]}>
                 ₹{Number(booking.fare_share).toFixed(0)}
               </Text>
               <Text style={[styles.fareNote, { color: c.textSecondary }]}>
-                Direct fuel cost share only — no commission, no markup.
+                💵 Pay directly in the vehicle (cash or personal arrangement with driver). RideColab handles ₹0 and charges 0% commission.
               </Text>
-              {isPassenger && booking.status === 'completed' && (
-                <TouchableOpacity style={[styles.upiBtn, { backgroundColor: '#10B981' }]} onPress={doUpiPay}>
-                  <Text style={styles.upiBtnText}>💸 Pay via UPI</Text>
-                </TouchableOpacity>
-              )}
+              {booking.cash_acknowledged_at ? (
+                <View style={{ backgroundColor: '#DCFCE7', padding: 10, borderRadius: 10, marginTop: 4 }}>
+                  <Text style={{ color: '#166534', fontWeight: '700', fontSize: 13, textAlign: 'center' }}>
+                    ✅ Direct contribution settled
+                  </Text>
+                </View>
+              ) : null}
             </View>
           )}
 
@@ -454,52 +409,11 @@ export default function BookingDetailScreen() {
                 </View>
               )}
 
-              {/* Generate Ride Code */}
+              {/* Accepted info */}
               {booking.status === 'accepted' && (
-                <>
-                  <Text style={[styles.hint, { color: c.textSecondary }]}>
-                    Generate a 6-character ride code. Show it to your passenger when they board.
-                  </Text>
-                  {rideCode ? (
-                    <View style={[styles.rideCodeBox, { backgroundColor: c.accentMuted, borderColor: c.accent }]}>
-                      <Text style={[styles.rideCodeLabel, { color: c.textSecondary }]}>Ride Code</Text>
-                      <Text style={[styles.rideCodeValue, { color: c.accent }]}>{rideCode}</Text>
-                    </View>
-                  ) : (
-                    <TouchableOpacity
-                      style={[styles.actionBtn, { backgroundColor: c.accent }]}
-                      onPress={doGenerateCode}
-                      disabled={codeLoading}
-                    >
-                      {codeLoading
-                        ? <ActivityIndicator color="#fff" />
-                        : <Text style={styles.actionBtnText}>🔑 Generate Ride Code</Text>}
-                    </TouchableOpacity>
-                  )}
-
-                  {/* Start Ride — verify passenger's code */}
-                  <Text style={[styles.hint, { color: c.textSecondary, marginTop: 12 }]}>
-                    Ask the passenger for their code to start the ride:
-                  </Text>
-                  <TextInput
-                    style={[styles.codeInput, { borderColor: c.border, color: c.text, backgroundColor: c.inputBg }]}
-                    value={rideCodeInput}
-                    onChangeText={(t) => setRideCodeInput(t.toUpperCase())}
-                    placeholder="Enter passenger's code"
-                    placeholderTextColor={c.textMuted}
-                    maxLength={6}
-                    autoCapitalize="characters"
-                  />
-                  <TouchableOpacity
-                    style={[styles.actionBtn, { backgroundColor: '#3B82F6' }]}
-                    onPress={doStart}
-                    disabled={actionLoading}
-                  >
-                    {actionLoading
-                      ? <ActivityIndicator color="#fff" />
-                      : <Text style={styles.actionBtnText}>🚗 Start Ride</Text>}
-                  </TouchableOpacity>
-                </>
+                <Text style={[styles.hint, { color: c.textSecondary }]}>
+                  Confirm passenger boarding above using their 4-digit Boarding OTP when you meet at the pickup landmark.
+                </Text>
               )}
 
               {/* Complete Ride */}
@@ -517,34 +431,14 @@ export default function BookingDetailScreen() {
             </View>
           )}
 
-          {/* ── Open Live Ride (both rider and passenger when started) ── */}
-          {booking.status === 'started' && (
+          {/* ── Open Live Ride (both rider and passenger when accepted or started) ── */}
+          {['accepted', 'started'].includes(booking.status) && (
             <TouchableOpacity
               style={[styles.actionBtn, { backgroundColor: '#3B82F6', marginTop: 0 }]}
               onPress={() => router.push(`/live-ride?bookingId=${booking.id}&tripId=${booking.trip_id}`)}
             >
               <Text style={styles.actionBtnText}>📍 Open Live Ride Map</Text>
             </TouchableOpacity>
-          )}
-
-          {/* ── Passenger: Show Ride Code ── */}
-          {isPassenger && booking.status === 'accepted' && (
-            <View style={[styles.card, { backgroundColor: c.surface, borderColor: c.border }]}>
-              <Text style={[styles.cardTitle, { color: c.text }]}>Your Ride Code</Text>
-              <Text style={[styles.hint, { color: c.textSecondary }]}>
-                Show this to your rider when they ask to verify you.
-              </Text>
-              {booking.ride_code ? (
-                <View style={[styles.rideCodeBox, { backgroundColor: '#EFF6FF', borderColor: '#3B82F6' }]}>
-                  <Text style={[styles.rideCodeLabel, { color: '#3B82F6' }]}>Show to rider</Text>
-                  <Text style={[styles.rideCodeValue, { color: '#1E40AF' }]}>{booking.ride_code}</Text>
-                </View>
-              ) : (
-                <Text style={[styles.hint, { color: c.textMuted }]}>
-                  Waiting for rider to generate your code…
-                </Text>
-              )}
-            </View>
           )}
 
           {/* ── Cancel ── */}
@@ -662,14 +556,26 @@ export default function BookingDetailScreen() {
               <Text style={[styles.cardTitle, { color: '#065F46', textAlign: 'center' }]}>
                 Ride Complete!
               </Text>
-              {isPassenger && booking.fare_share != null && (
+              {booking.fare_share != null && (
                 <>
                   <Text style={[styles.hint, { color: '#065F46', textAlign: 'center' }]}>
-                    Please pay your fare share of ₹{Number(booking.fare_share).toFixed(0)} directly to the rider.
+                    {isPassenger
+                      ? `Contribution due: ₹${Number(booking.fare_share).toFixed(0)} — pay directly to ${booking.rider_name ?? 'the driver'} in cash/person.`
+                      : `Passenger contribution: ₹${Number(booking.fare_share).toFixed(0)} — collect directly in vehicle.`}
                   </Text>
-                  <TouchableOpacity style={[styles.upiBtn, { backgroundColor: '#10B981' }]} onPress={doUpiPay}>
-                    <Text style={styles.upiBtnText}>💸 Pay ₹{Number(booking.fare_share).toFixed(0)} via UPI</Text>
-                  </TouchableOpacity>
+                  {!booking.cash_acknowledged_at && (
+                    <TouchableOpacity
+                      style={[styles.upiBtn, { backgroundColor: '#10B981' }]}
+                      onPress={doAcknowledgeCash}
+                      disabled={ackLoading}
+                    >
+                      {ackLoading ? (
+                        <ActivityIndicator color="#fff" />
+                      ) : (
+                        <Text style={styles.upiBtnText}>✓ Mark ₹{Number(booking.fare_share).toFixed(0)} Settled</Text>
+                      )}
+                    </TouchableOpacity>
+                  )}
                 </>
               )}
               {/* Rate Ride Button (Phase 10) */}

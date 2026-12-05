@@ -49,19 +49,22 @@ export function getTrustBadge(score: number): 'New' | 'Regular' | 'Trusted' | 'V
 }
 
 export async function recalcTrustScore(userId: string): Promise<TrustScore> {
-  // 1. Profile completeness (upi_id set + declarations done = 100%)
+  // 1. Profile completeness (name + gender + declarations or emergency contact — no payment info required)
   const profileRes = await query<{
-    has_upi: boolean;
-    has_declaration: boolean;
+    has_basic: boolean;
+    has_safety_or_decl: boolean;
   }>(
     `SELECT
-       (u.upi_id IS NOT NULL AND u.upi_id != '') AS has_upi,
-       EXISTS(SELECT 1 FROM user_declarations WHERE user_id = u.id AND has_valid_licence = TRUE) AS has_declaration
+       (u.name IS NOT NULL AND u.name != '' AND u.gender IS NOT NULL) AS has_basic,
+       (
+         EXISTS(SELECT 1 FROM user_declarations WHERE user_id = u.id AND has_valid_licence = TRUE)
+         OR EXISTS(SELECT 1 FROM emergency_contacts WHERE user_id = u.id)
+       ) AS has_safety_or_decl
      FROM users u WHERE u.id = $1`,
     [userId],
   );
-  const profile = profileRes.rows[0] ?? { has_upi: false, has_declaration: false };
-  const profileComplete = profile.has_upi && profile.has_declaration;
+  const profile = profileRes.rows[0] ?? { has_basic: false, has_safety_or_decl: false };
+  const profileComplete = profile.has_basic && profile.has_safety_or_decl;
 
   // 2. Community member
   const communityRes = await query<{ is_member: boolean }>(

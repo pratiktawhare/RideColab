@@ -126,12 +126,19 @@ export interface FareEstimate {
   low: number;
   high: number;
   cap: number;
+  per_seat_min: number;
+  per_seat_recommended_low: number;
+  per_seat_recommended_high: number;
+  per_seat_default: number;
+  per_seat_cap: number;
   breakdown: {
     fuel_type: string;
     fuel_price: number;
     claimed_kmpl: number | null;
     kwh_per_100km: number | null;
     real_world_factor: number;
+    maintenance_per_km?: number;
+    vehicle_type?: string;
     distance_km: number;
     cost_per_km_low: number;
     cost_per_km_high: number;
@@ -174,6 +181,15 @@ export interface Stopover {
   est_offset_mins?: number;
 }
 
+export interface TripPreferences {
+  chat: 'quiet' | 'friendly' | 'chatty';
+  smoking: boolean;
+  pets: boolean;
+  music: boolean;
+  luggage: 'small' | 'medium' | 'large';
+  spare_helmet: boolean;
+}
+
 export interface Trip {
   id: string;
   rider_id: string;
@@ -187,6 +203,9 @@ export interface Trip {
   seats_total: number;
   seats_available: number;
   fare_set: number;
+  fare_per_seat?: number | null;
+  fare_recommended_low?: number | null;
+  fare_recommended_high?: number | null;
   fare_cap: number;
   status: 'open' | 'full' | 'in_progress' | 'completed' | 'cancelled';
   vehicle_id: string | null;
@@ -201,6 +220,10 @@ export interface Trip {
   created_at: string;
   stopovers?: Stopover[];
   corridor_radius_m?: number;
+  instant_book?: boolean;
+  max_two_in_back?: boolean;
+  prefs?: TripPreferences;
+  return_trip_id?: string | null;
 }
 
 export interface CreateTripPayload {
@@ -212,7 +235,8 @@ export interface CreateTripPayload {
   dest_lng: number;
   depart_at: string;
   seats_total: number;
-  fare_set: number;
+  fare_set?: number;
+  fare_per_seat?: number;
   vehicle_id: string;
   community_id?: string;
   is_recurring?: boolean;
@@ -221,21 +245,27 @@ export interface CreateTripPayload {
   is_women_only?: boolean;
   stopovers?: Stopover[];
   corridor_radius_m?: number;
+  instant_book?: boolean;
+  max_two_in_back?: boolean;
+  prefs?: TripPreferences;
+  return_depart_at?: string;
 }
 
 export const tripsApi = {
   create: (payload: CreateTripPayload) =>
-    request<Trip & { fare_estimate: { cap: number; low: number; high: number } }>(
+    request<Trip & { fare_estimate: FareEstimate; return_trip_id?: string | null }>(
       '/trips',
       { method: 'POST', body: JSON.stringify(payload) },
     ),
   mine: (page = 1) => request<Trip[]>(`/trips/mine?page=${page}`),
   get: (id: string) => request<Trip>(`/trips/${id}`),
+  start: (id: string) => request<Trip>(`/trips/${id}/start`, { method: 'POST' }),
+  complete: (id: string) => request<Trip>(`/trips/${id}/complete`, { method: 'POST' }),
   suggestStopovers: (coords: { origin_lat: number; origin_lng: number; dest_lat: number; dest_lng: number }) =>
     request<Array<{ name: string; lat: number; lng: number; category: string; position_fraction: number }>>(
       `/trips/suggest-stopovers?origin_lat=${coords.origin_lat}&origin_lng=${coords.origin_lng}&dest_lat=${coords.dest_lat}&dest_lng=${coords.dest_lng}`,
     ),
-  update: (id: string, data: Partial<Pick<Trip, 'fare_set' | 'seats_total' | 'notes' | 'depart_at'>>) =>
+  update: (id: string, data: Partial<Pick<Trip, 'fare_set' | 'fare_per_seat' | 'seats_total' | 'notes' | 'depart_at' | 'instant_book' | 'max_two_in_back' | 'prefs'>>) =>
     request<Trip>(`/trips/${id}`, { method: 'PATCH', body: JSON.stringify(data) }),
   cancel: (id: string) => request<{ message: string }>(`/trips/${id}`, { method: 'DELETE' }),
 };
@@ -260,18 +290,27 @@ export interface MatchResult {
   rider_id: string;
   rider_name: string;
   trust_score: number;
+  rider_avg_rating?: number;
+  rider_total_trips?: number;
   departure_time: string;
   origin_label: string;
   destination_label: string;
   seats_available: number;
+  seats_total?: number;
   fare_set: number | null;
+  fare_per_seat?: number | null;
   fare_cap: number;
   pro_rata_fare_set: number | null;
   pro_rata_fare_cap: number;
   sub_leg_distance_km: number;
+  total_distance_km?: number;
+  duration_mins?: number;
   walking_distance_m: number;
   relative_time_badge: string;
   is_women_only: boolean;
+  instant_book?: boolean;
+  max_two_in_back?: boolean;
+  prefs?: TripPreferences;
   vehicle_type: string;
   vehicle_make: string;
   vehicle_model: string;
@@ -301,6 +340,7 @@ export interface RideSearchParams {
   radius_m?: number;
   window_mins?: number;
   women_only?: boolean;
+  instant_only?: boolean;
   community_id?: string | null;
   vehicle_type?: string | null;
 }
@@ -335,6 +375,7 @@ export interface Booking {
   sub_leg_distance_km?: number | null;
   boarding_otp?: string | null;
   boarded_at?: string | null;
+  cash_acknowledged_at?: string | null;
   fare_share: number | null;
   ride_code: string | null;
   created_at: string;
@@ -351,11 +392,16 @@ export interface Booking {
   dest_lng?: number;
   route_geojson?: string | null;
   depart_at: string;
+  trip_status?: string;
+  instant_book?: boolean;
+  max_two_in_back?: boolean;
+  prefs?: TripPreferences;
   rider_name: string;
   rider_upi?: string | null;
   rider_trust: number;
   passenger_name?: string;
   passenger_trust?: number;
+  vehicle_type?: string;
   vehicle_make: string;
   vehicle_model: string;
   plate_number: string;
@@ -430,6 +476,9 @@ export const bookingApi = {
       `/bookings/${id}/board`,
       { method: 'POST', body: JSON.stringify({ otp }) },
     ),
+
+  acknowledgeCash: (id: string) =>
+    request<{ acknowledged_at: string }>(`/bookings/${id}/cash-ack`, { method: 'POST' }),
 
   getMessages: (id: string) => request<ChatMessage[]>(`/bookings/${id}/messages`),
 

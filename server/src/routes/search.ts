@@ -19,6 +19,7 @@ const SearchSchema = z.object({
   radius_m:       z.number().min(100).max(5000).optional().default(1500),
   window_mins:    z.number().min(15).max(360).optional().default(90),
   women_only:     z.boolean().optional().default(false),
+  instant_only:   z.boolean().optional().default(false),
   community_id:   z.string().uuid().nullable().optional().default(null),
   vehicle_type:   z.string().nullable().optional().default(null),
 });
@@ -48,6 +49,7 @@ router.post(
         radius_m:         p.radius_m,
         window_mins:      p.window_mins,
         women_only:       p.women_only,
+        instant_only:     p.instant_only,
         community_id:     p.community_id,
         vehicle_type:     p.vehicle_type,
         passenger_gender: (req.user as { gender?: string })?.gender ?? null,

@@ -98,7 +98,8 @@ export default function LiveRideScreen() {
         })
         .catch(() => {});
 
-      if (!b.helmet_checked_at && b.status === 'started') {
+      const isTwoWheeler = b.vehicle_type === 'bike' || b.vehicle_type === 'scooter';
+      if (isTwoWheeler && !b.helmet_checked_at && b.status === 'started') {
         setHelmetModalVisible(true);
       }
 
@@ -155,7 +156,7 @@ export default function LiveRideScreen() {
             trip_id: t.id,
             passenger_id: '',
             rider_id: t.rider_id,
-            status: t.status === 'open' ? 'accepted' : (t.status as any),
+            status: t.status === 'open' || t.status === 'in_progress' ? 'accepted' : (t.status as any),
             seats_booked: t.seats_total - (t.seats_available ?? 0),
             pickup_label: t.origin_label,
             pickup_lat: Number(t.origin_lat),
@@ -173,10 +174,11 @@ export default function LiveRideScreen() {
             depart_at: t.depart_at,
             rider_name: (t as any).rider_name || user?.name || 'Rider',
             rider_trust: 50,
+            vehicle_type: t.vehicle_type,
             vehicle_make: (t as any).vehicle_name || 'Vehicle',
             vehicle_model: '',
             plate_number: '',
-            fare_share: t.fare_set,
+            fare_share: t.fare_per_seat ?? t.fare_set,
             ride_code: null,
             created_at: t.created_at,
             started_at: null,
@@ -528,14 +530,15 @@ export default function LiveRideScreen() {
 
   // ── Complete Ride (Rider) ─────────────────────────────────
   const handleCompleteRide = useCallback(() => {
-    const targetBookingId = booking?.id?.startsWith('trip-') ? null : booking?.id;
+    if (!booking) return;
+    const targetBookingId = booking.id.startsWith('trip-') ? null : booking.id;
     Alert.alert(
-      '🏁 Complete Ride?',
-      'This will mark the ride as finished and prompt passenger for direct fuel cost sharing.',
+      '🏁 Finish Ride?',
+      'This will mark the ride as completed and display the final contribution summary.',
       [
         { text: 'Cancel', style: 'cancel' },
         {
-          text: 'Complete Ride',
+          text: 'Finish Ride',
           onPress: async () => {
             setCompleteLoading(true);
             try {
@@ -543,9 +546,10 @@ export default function LiveRideScreen() {
                 const updated = await bookingApi.complete(targetBookingId);
                 setBooking(updated);
               } else {
+                await tripsApi.complete(booking.trip_id);
                 setBooking((prev) => (prev ? { ...prev, status: 'completed' } : null));
               }
-              Alert.alert('🎉 Ride Completed', 'Trip completed successfully! Please rate your co-travelers.');
+              Alert.alert('🎉 Ride Completed', 'Trip completed! Thank you for sharing your ride.');
             } catch (err) {
               Alert.alert('Error', (err as Error).message ?? 'Could not complete ride.');
             } finally {
@@ -557,36 +561,15 @@ export default function LiveRideScreen() {
     );
   }, [booking]);
 
-  // ── UPI Direct Payment (Passenger) ────────────────────────
-  const doUpiPay = useCallback(() => {
-    if (!booking?.fare_share) return;
-    const upiId = booking.rider_upi?.trim();
-    if (!upiId) {
-      Alert.alert(
-        'Rider UPI ID Not Set',
-        `The rider has not added a UPI ID yet.\n\nPlease pay ₹${Number(booking.fare_share).toFixed(0)} in cash or scan their UPI QR code directly.`,
-        [
-          {
-            text: 'Simulate Demo Payment',
-            onPress: () =>
-              Alert.alert(
-                'Demo Payment Successful ✅',
-                `Simulated payment of ₹${Number(booking.fare_share).toFixed(0)} sent to ${booking.rider_name ?? 'Rider'}.`,
-              ),
-          },
-          { text: 'OK', style: 'cancel' },
-        ],
-      );
-      return;
+  // ── Acknowledge Direct Cash Settlement ────────────────────
+  const handleAcknowledgeCash = useCallback(async () => {
+    if (!booking || booking.id.startsWith('trip-')) return;
+    try {
+      const res = await bookingApi.acknowledgeCash(booking.id);
+      setBooking((prev) => (prev ? { ...prev, cash_acknowledged_at: res.acknowledged_at } : null));
+    } catch (err) {
+      Alert.alert('Error', (err as Error).message ?? 'Could not record settlement.');
     }
-
-    const upiUrl = `upi://pay?pa=${encodeURIComponent(upiId)}&pn=${encodeURIComponent(booking.rider_name ?? 'Rider')}&am=${Number(booking.fare_share).toFixed(2)}&cu=INR&tn=${encodeURIComponent('RideColab fuel cost share')}`;
-    Linking.openURL(upiUrl).catch(() =>
-      Alert.alert(
-        'UPI App Not Found',
-        `Could not open UPI app.\n\nYou can manually send ₹${Number(booking.fare_share).toFixed(0)} to:\n\n${upiId}`,
-      ),
-    );
   }, [booking]);
 
   // ─────────────────────────────────────────────────────────
@@ -779,39 +762,51 @@ export default function LiveRideScreen() {
           <Text style={[styles.completedTitle, { color: c.text }]}>Ride Completed!</Text>
           <Text style={[styles.completedSub, { color: c.textSecondary }]}>
             {!isRider
-              ? `You've arrived! Please settle ₹${Number(booking.fare_share ?? 0).toFixed(0)} directly with ${booking.rider_name ?? 'your driver'}.`
+              ? `You've arrived! Contribution: ₹${Number(booking.fare_share ?? 0).toFixed(0)} — pay directly to ${booking.rider_name ?? 'your driver'} in cash/person.`
+              : !booking.id.startsWith('trip-') && booking.fare_share != null
+              ? `Passenger contribution: ₹${Number(booking.fare_share).toFixed(0)} (collect directly in vehicle).`
               : 'Thank you for sharing your ride and keeping Pune moving!'}
           </Text>
 
           <View style={styles.completedActions}>
-            {!isRider && booking.fare_share != null && (
+            {!booking.id.startsWith('trip-') && booking.fare_share != null && !booking.cash_acknowledged_at && (
               <TouchableOpacity
                 style={[styles.compActionBtn, { backgroundColor: '#10B981' }]}
-                onPress={doUpiPay}
+                onPress={handleAcknowledgeCash}
               >
                 <Text style={styles.compActionBtnText}>
-                  💸 Pay ₹{Number(booking.fare_share).toFixed(0)} via UPI
+                  💵 Mark ₹{Number(booking.fare_share).toFixed(0)} Settled
                 </Text>
               </TouchableOpacity>
             )}
 
-            <TouchableOpacity
-              style={[styles.compActionBtn, { backgroundColor: c.accent }]}
-              onPress={() =>
-                router.replace({
-                  pathname: '/rate-ride',
-                  params: {
-                    bookingId: booking.id,
-                    revieweeName: isRider ? booking.passenger_name ?? 'Passenger' : booking.rider_name ?? 'Rider',
-                    revieweeRole: isRider ? 'passenger' : 'rider',
-                  },
-                })
-              }
-            >
-              <Text style={styles.compActionBtnText}>
-                ⭐ Rate {isRider ? 'Passenger' : 'Driver'}
-              </Text>
-            </TouchableOpacity>
+            {booking.cash_acknowledged_at && (
+              <View style={{ backgroundColor: '#DCFCE7', padding: 10, borderRadius: 10 }}>
+                <Text style={{ color: '#166534', fontWeight: '700', textAlign: 'center', fontSize: 13 }}>
+                  ✅ Direct contribution settled
+                </Text>
+              </View>
+            )}
+
+            {!booking.id.startsWith('trip-') && (
+              <TouchableOpacity
+                style={[styles.compActionBtn, { backgroundColor: c.accent }]}
+                onPress={() =>
+                  router.replace({
+                    pathname: '/rate-ride',
+                    params: {
+                      bookingId: booking.id,
+                      revieweeName: isRider ? booking.passenger_name ?? 'Passenger' : booking.rider_name ?? 'Rider',
+                      revieweeRole: isRider ? 'passenger' : 'rider',
+                    },
+                  })
+                }
+              >
+                <Text style={styles.compActionBtnText}>
+                  ⭐ Rate {isRider ? 'Passenger' : 'Driver'}
+                </Text>
+              </TouchableOpacity>
+            )}
 
             <TouchableOpacity
               style={[styles.compActionBtnSecondary]}
@@ -841,8 +836,8 @@ export default function LiveRideScreen() {
             )}
           </TouchableOpacity>
 
-          {/* Rider: Boarding OTP check if not yet boarded */}
-          {isRider && !booking.boarded_at && (
+          {/* Rider: Boarding OTP check if booking exists and not yet boarded */}
+          {isRider && !booking.id.startsWith('trip-') && !booking.boarded_at && (
             <TouchableOpacity
               style={[styles.actionBtn, { backgroundColor: c.accent }]}
               onPress={() => setOtpModalVisible(true)}
@@ -862,7 +857,7 @@ export default function LiveRideScreen() {
           )}
 
           {/* Rider: Complete ride */}
-          {isRider && booking.status === 'started' && (
+          {isRider && (booking.status === 'started' || booking.id.startsWith('trip-')) && (
             <TouchableOpacity
               style={[styles.actionBtn, { backgroundColor: '#10B981' }]}
               onPress={handleCompleteRide}

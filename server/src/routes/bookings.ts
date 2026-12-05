@@ -15,6 +15,7 @@ import {
   completeRide,
   generateRideCodeForBooking,
   verifyBoardingOtp,
+  acknowledgeCashSettlement,
 } from '~/services/bookings';
 import { registerPushToken } from '~/services/notifications';
 import { logHelmetCheck, logSafeArrival } from '~/services/safety';
@@ -176,6 +177,16 @@ router.post('/:id/board', async (req: Request, res: Response, next: NextFunction
   try {
     const { otp } = z.object({ otp: z.string().min(4).max(4) }).parse(req.body);
     const result = await verifyBoardingOtp(req.params['id']!, req.user!.sub, otp);
+    res.json({ success: true, data: result });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// ── POST /bookings/:id/cash-ack — record direct settlement ────
+router.post('/:id/cash-ack', async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const result = await acknowledgeCashSettlement(req.params['id']!, req.user!.sub);
     res.json({ success: true, data: result });
   } catch (err) {
     next(err);
