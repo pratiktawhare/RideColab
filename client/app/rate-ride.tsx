@@ -16,6 +16,7 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useThemeStore } from '@/store/themeStore';
+import { useOfflineStore, isNetworkFailure } from '@/store/offlineStore';
 import { ratingsApi } from '@/services/api';
 import { AppButton } from '@/components/AppButton';
 
@@ -93,6 +94,23 @@ export default function RateRideScreen() {
         [{ text: 'Done', onPress: () => router.back() }],
       );
     } catch (err: unknown) {
+      if (isNetworkFailure(err)) {
+        await useOfflineStore.getState().enqueue({
+          type: 'rate_booking',
+          bookingId: params.bookingId,
+          payload: {
+            rating,
+            tags: selectedTags,
+            comment: comment.trim() || undefined,
+          },
+        });
+        Alert.alert(
+          'Saved Offline 📡',
+          'You appear offline. Your rating is queued and will submit automatically once you reconnect.',
+          [{ text: 'OK', onPress: () => router.back() }],
+        );
+        return;
+      }
       const msg = (err as Error).message ?? 'Failed to submit rating';
       Alert.alert('Error', msg);
     } finally {

@@ -8,6 +8,7 @@ import { checkPostingSuspended } from '~/services/bookings';
 import { sendPushToUser } from '~/services/notifications';
 import { matchRideAlertsForTrip } from '~/services/rideAlerts';
 import { clearTripLocations } from '~/services/live';
+import { evaluateAndGetBadges } from '~/services/badges';
 import { logger } from '~/utils/logger';
 
 const router = Router();
@@ -702,7 +703,9 @@ router.post('/:id/complete', authenticate, async (req: Request, res: Response, n
         'You have arrived. Please settle your shared contribution directly with your driver and leave a rating.',
         { bookingId: b.id, screen: 'booking-detail' },
       ).catch(() => {});
+      void evaluateAndGetBadges(b.passenger_id).catch(() => {});
     }
+    void evaluateAndGetBadges(riderId).catch(() => {});
 
     res.json({ success: true, data: updatedTrip });
   } catch (err) {

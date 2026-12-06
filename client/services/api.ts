@@ -113,12 +113,76 @@ export const userApi = {
     request<{ mode: string }>('/users/me/settings', { method: 'PATCH', body: JSON.stringify({ mode }) }),
 };
 
-// ─── Catalog endpoints ────────────────────────────────────────
+// ─── Catalog & Vehicles endpoints ─────────────────────────────
+export interface VehicleCatalogItem {
+  id: string;
+  type: 'car' | 'bike' | 'auto' | 'ev' | string;
+  make: string;
+  model: string;
+  variant: string | null;
+  fuel_type: 'petrol' | 'diesel' | 'cng' | 'electric' | string;
+  claimed_kmpl: number | null;
+  kwh_per_100km: number | null;
+  seats: number;
+}
+
+export interface MyVehicle {
+  id: string;
+  catalog_id: string;
+  plate_number: string;
+  color: string;
+  seats_offered: number;
+  is_private_plate: boolean;
+  verification_status: 'unverified' | 'pending' | 'verified';
+  type: string;
+  make: string;
+  model: string;
+  variant: string | null;
+  fuel_type: string;
+  claimed_kmpl: number | null;
+  kwh_per_100km: number | null;
+  seats: number;
+  is_custom: boolean;
+}
+
 export const catalogApi = {
-  vehicles: (params?: { type?: string; make?: string }) => {
+  vehicles: (params?: { type?: string; make?: string; q?: string }) => {
     const q = new URLSearchParams(params as Record<string, string>).toString();
-    return request<unknown[]>(`/catalog/vehicles${q ? `?${q}` : ''}`);
+    return request<VehicleCatalogItem[]>(`/catalog/vehicles${q ? `?${q}` : ''}`);
   },
+};
+
+export const vehiclesApi = {
+  mine: () => request<MyVehicle[]>('/users/me/vehicles'),
+
+  add: (payload: {
+    catalog_id?: string;
+    custom?: {
+      type: 'car' | 'bike' | 'ev';
+      make: string;
+      model: string;
+      variant?: string;
+      fuel_type: 'petrol' | 'diesel' | 'cng' | 'electric';
+      seats?: number;
+    };
+    plate_number: string;
+    color?: string;
+    seats_offered?: number;
+    is_private_plate?: boolean;
+  }) =>
+    request<MyVehicle>('/users/me/vehicles', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  update: (id: string, payload: { plate_number?: string; color?: string; seats_offered?: number }) =>
+    request<MyVehicle>(`/users/me/vehicles/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+
+  remove: (id: string) =>
+    request<{ message: string }>(`/users/me/vehicles/${id}`, { method: 'DELETE' }),
 };
 
 // ─── Fare endpoints ───────────────────────────────────────────
@@ -903,4 +967,191 @@ export const notificationsApi = {
 
   markAllRead: () =>
     request<{ updated: boolean }>('/notifications/read-all', { method: 'POST' }),
+};
+
+// ─── Saved Places, Schedules, Pools & Eco Badges (Phase 12) ───
+export type PlaceType = 'home' | 'work' | 'college' | 'transit' | 'custom';
+
+export interface SavedPlace {
+  id: string;
+  user_id: string;
+  label: string;
+  place_type: PlaceType;
+  address_label: string;
+  lat: number;
+  lng: number;
+  created_at: string;
+}
+
+export const savedPlacesApi = {
+  list: () => request<SavedPlace[]>('/users/me/saved-places'),
+
+  create: (data: {
+    label: string;
+    place_type: PlaceType;
+    address_label: string;
+    lat: number;
+    lng: number;
+  }) =>
+    request<SavedPlace>('/users/me/saved-places', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    }),
+
+  remove: (id: string) =>
+    request<{ deleted: boolean }>(`/users/me/saved-places/${id}`, { method: 'DELETE' }),
+};
+
+export interface CommuteSchedule {
+  id: string;
+  user_id: string;
+  label: string;
+  role: 'passenger' | 'rider';
+  origin_label: string;
+  origin_lat: number;
+  origin_lng: number;
+  dest_label: string;
+  dest_lat: number;
+  dest_lng: number;
+  depart_time: string;
+  days_of_week: number[];
+  radius_m: number;
+  is_active: boolean;
+  created_at: string;
+}
+
+export interface ScheduleSuggestion {
+  schedule_id: string;
+  schedule_label: string;
+  depart_time: string;
+  origin_label: string;
+  origin_lat: number;
+  origin_lng: number;
+  dest_label: string;
+  dest_lat: number;
+  dest_lng: number;
+  matching_trips: Array<{
+    trip_id: string;
+    rider_name: string;
+    rider_trust: number;
+    origin_label: string;
+    dest_label: string;
+    depart_at: string;
+    seats_available: number;
+    fare_per_seat: number | null;
+    fare_set: number | null;
+  }>;
+}
+
+export const schedulesApi = {
+  list: () => request<CommuteSchedule[]>('/users/me/schedules'),
+
+  create: (data: {
+    label: string;
+    role?: 'passenger' | 'rider';
+    origin_label: string;
+    origin_lat: number;
+    origin_lng: number;
+    dest_label: string;
+    dest_lat: number;
+    dest_lng: number;
+    depart_time: string;
+    days_of_week?: number[];
+    radius_m?: number;
+  }) =>
+    request<CommuteSchedule>('/users/me/schedules', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    }),
+
+  remove: (id: string) =>
+    request<{ deleted: boolean }>(`/users/me/schedules/${id}`, { method: 'DELETE' }),
+
+  suggestions: () => request<ScheduleSuggestion[]>('/users/me/schedule-suggestions'),
+};
+
+export interface PoolSummary {
+  id: string;
+  name: string;
+  description: string | null;
+  invite_code: string;
+  member_count: number;
+  turns_count: number;
+  my_role: 'admin' | 'member';
+  created_at: string;
+}
+
+export interface PoolMemberTally {
+  user_id: string;
+  name: string;
+  role: 'admin' | 'member';
+  turns_driven: number;
+  joined_at: string;
+}
+
+export interface PoolTurnLog {
+  id: string;
+  driver_id: string;
+  driver_name: string;
+  trip_date: string;
+  notes: string | null;
+  settled_in_person: boolean;
+  created_at: string;
+}
+
+export interface PoolDetail {
+  pool: PoolSummary;
+  members: PoolMemberTally[];
+  recent_turns: PoolTurnLog[];
+}
+
+export const poolsApi = {
+  list: () => request<PoolSummary[]>('/pools'),
+
+  create: (data: { name: string; description?: string }) =>
+    request<PoolSummary>('/pools', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    }),
+
+  joinByCode: (invite_code: string) =>
+    request<PoolSummary>('/pools/join-by-code', {
+      method: 'POST',
+      body: JSON.stringify({ invite_code }),
+    }),
+
+  leave: (id: string) =>
+    request<{ left: boolean }>(`/pools/${id}/leave`, { method: 'DELETE' }),
+
+  detail: (id: string) => request<PoolDetail>(`/pools/${id}`),
+
+  logTurn: (
+    id: string,
+    data: { driver_id?: string; trip_date?: string; notes?: string; settled_in_person?: boolean },
+  ) =>
+    request<PoolTurnLog>(`/pools/${id}/turns`, {
+      method: 'POST',
+      body: JSON.stringify(data),
+    }),
+};
+
+export interface BadgeStatus {
+  key: 'first_ride' | 'ten_trips' | 'eco_warrior' | 'reliable_host' | 'trusted_commuter';
+  title: string;
+  icon: string;
+  description: string;
+  target: number;
+  earned: boolean;
+  earned_at: string | null;
+  progress: number;
+}
+
+export interface BadgesResponse {
+  badges: BadgeStatus[];
+  earned_count: number;
+  total_count: number;
+}
+
+export const badgesApi = {
+  getMyBadges: () => request<BadgesResponse>('/users/me/badges'),
 };

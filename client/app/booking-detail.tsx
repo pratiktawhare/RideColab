@@ -12,6 +12,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useThemeStore } from '@/store/themeStore';
 import { useAuthStore } from '@/store/authStore';
+import { useOfflineStore, isNetworkFailure } from '@/store/offlineStore';
 import { bookingApi, liveApi, Booking, ChatMessage } from '@/services/api';
 import { RouteMapLayout } from '@/components/RouteMapLayout';
 
@@ -166,6 +167,11 @@ export default function BookingDetailScreen() {
       await bookingApi.acknowledgeCash(booking.id);
       await loadBooking(true);
     } catch (e) {
+      if (isNetworkFailure(e)) {
+        await useOfflineStore.getState().enqueue({ type: 'cash_ack', bookingId: booking.id });
+        Alert.alert('Saved Offline 📡', 'Settlement confirmation queued and will sync when back online.');
+        return;
+      }
       Alert.alert('Error', (e as Error).message ?? 'Could not record settlement');
     } finally {
       setAckLoading(false);

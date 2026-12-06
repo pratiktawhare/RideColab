@@ -10,7 +10,7 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import * as Location from 'expo-location';
 import { useThemeStore } from '@/store/themeStore';
-import { geocodingApi, GeoResult } from '@/services/api';
+import { geocodingApi, savedPlacesApi, GeoResult, SavedPlace } from '@/services/api';
 
 const DEBOUNCE_MS = 300;
 
@@ -64,6 +64,7 @@ export function PlaceSearch({ label, value, onSelect, dotColor = '🟢' }: Props
   const [modalVisible, setModalVisible] = useState(false);
   const [query, setQuery] = useState(value);
   const [results, setResults] = useState<GeoResult[]>([]);
+  const [savedPlaces, setSavedPlaces] = useState<SavedPlace[]>([]);
   const [loading, setLoading] = useState(false);
   const [locating, setLocating] = useState(false);
   const [userCoords, setUserCoords] = useState<{ lat: number; lng: number } | undefined>(undefined);
@@ -169,6 +170,7 @@ export function PlaceSearch({ label, value, onSelect, dotColor = '🟢' }: Props
 
   const openModal = () => {
     setModalVisible(true);
+    savedPlacesApi.list().then(setSavedPlaces).catch(() => {});
     if (query.trim().length >= 2) {
       search(query);
     }
@@ -350,8 +352,51 @@ export function PlaceSearch({ label, value, onSelect, dotColor = '🟢' }: Props
 
             {/* 4. Quick Shortcuts in Pune (ONLY shown when query is empty/<2 chars) */}
             {query.trim().length < 2 && (
-              <View style={styles.section}>
-                <Text style={[styles.sectionHeading, { color: c.textSecondary }]}>Quick Shortcuts in Pune</Text>
+              <>
+                {savedPlaces.length > 0 && (
+                  <View style={styles.section}>
+                    <Text style={[styles.sectionHeading, { color: c.textSecondary }]}>⭐ Saved Places</Text>
+                    {savedPlaces.map((sp) => (
+                      <TouchableOpacity
+                        key={sp.id}
+                        style={[styles.resultItem, { backgroundColor: c.surface, borderColor: c.border }]}
+                        onPress={() =>
+                          handleSelect({
+                            label: sp.address_label,
+                            title: sp.label,
+                            lat: sp.lat,
+                            lng: sp.lng,
+                            source: 'landmark',
+                          })
+                        }
+                        activeOpacity={0.7}
+                      >
+                        <View style={[styles.iconCircle, { backgroundColor: c.accentMuted }]}>
+                          <Text style={styles.resultIcon}>
+                            {sp.place_type === 'home'
+                              ? '🏠'
+                              : sp.place_type === 'college'
+                              ? '🎓'
+                              : sp.place_type === 'work'
+                              ? '🏢'
+                              : sp.place_type === 'transit'
+                              ? '🚉'
+                              : '⭐'}
+                          </Text>
+                        </View>
+                        <View style={styles.itemTextCol}>
+                          <Text style={[styles.itemTitle, { color: c.text }]}>{sp.label}</Text>
+                          <Text style={[styles.itemSubtitle, { color: c.textMuted }]} numberOfLines={1}>
+                            {sp.address_label}
+                          </Text>
+                        </View>
+                      </TouchableOpacity>
+                    ))}
+                  </View>
+                )}
+
+                <View style={styles.section}>
+                  <Text style={[styles.sectionHeading, { color: c.textSecondary }]}>Quick Shortcuts in Pune</Text>
                 {PUNE_POPULAR_PLACES.map((place, idx) => (
                   <TouchableOpacity
                     key={`${place.name}-${idx}`}
@@ -377,7 +422,8 @@ export function PlaceSearch({ label, value, onSelect, dotColor = '🟢' }: Props
                     </View>
                   </TouchableOpacity>
                 ))}
-              </View>
+                </View>
+              </>
             )}
           </ScrollView>
         </SafeAreaView>

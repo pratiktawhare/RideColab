@@ -671,41 +671,39 @@ Build verified Campus/Workplace **Communities**, event-driven **Ride Alerts**, s
 Daily commuting apps succeed on speed-to-book and mutual accountability:
 - **Saved Places (1-Tap Commute Presets)**: Commuters rarely type addresses twice; **Home**, **College/Office**, and **Transit Hub** pins populate search/post forms immediately.
 - **Masked Contact & Progressive Trust (`docs/user-verification-plan.md`)**: Personal phone numbers and emails stay private on search cards, with verified contact details revealed only after booking confirmation.
-- **Proactive Weather & Timetable Prompts**: Useful commuter alerts only trigger when relevant (e.g., high rain chance for two-wheelers, or matching rides found for a user's saved 8:30 AM weekday routine).
+- **Proactive Timetable Prompts**: Useful commuter alerts only trigger when relevant (e.g., matching rides found for a user's saved 8:30 AM weekday routine).
 - **Zero-Friction Cash Cost Sharing**: In direct-settlement carpools (no platform payments), multi-day carpool groups track shared turns/rides cleanly as an **informal trip tally** rather than handling money.
 
 ## Goals
-Implement **Saved Places**, **Verification & Privacy Controls**, **Pune Rain Mode**, **Smart Commute Schedules**, **Informal Carpool Groups**, full **Savings & Eco Badges Dashboard**, **Shareable Trip Cards**, and **Offline Action Queuing**.
+Implement **Saved Places**, **Verification & Privacy Controls**, **Smart Commute Schedules**, **Informal Carpool Groups**, full **Savings & Eco Badges Dashboard**, **Shareable Impact Card**, and **Offline Action Queuing**.
 
 ## Feature Summary
 | Feature | Practical Implementation |
 |---|---|
 | **Saved Places (`PlaceSearch` integration)** | `user_saved_places` table (`Home`, `College/Work`, custom pins); surfaced at top of `PlaceSearch.tsx` right under `Use Current Location`. |
 | **Verification Ladder (Optional / Config-gated)** | Uses Firebase Auth `sendEmailVerification()` (1,000/day free, zero SMTP ports on Render & zero custom domain) + optional Firebase Phone Auth / Brevo HTTPS API (`docs/user-verification-plan.md`); phone masked until booking `accepted`. |
-| **Smart Rain Mode (Open-Meteo, 1 h cache)** | `GET /weather/pune` hourly precipitation check around `depart_at`: warns bike riders if rain probability ≥ 50% (suggests carpool switch), offers passengers a 1-tap **"Filter Cars Only"** button. |
-| **Commute Schedules & Smart Reminders** | `schedules` table (days of week + time + route); cron checks if matching open rides exist before notifying commuters (`"2 rides match your 8:30 AM Hinjewadi commute"`), eliminating spam alerts. |
-| **Carpool Groups & Informal Tally** | `pools` table for recurring hostel/office buddies with priority visibility and a non-monetary **ride-turn / settled-in-person tally** (strictly respects the Money Rule: ₹0 handled by app). |
-| **Savings Dashboard & Eco Badges (`savings.tsx`)** | Connects to `GET /users/me/savings`: money saved, kg CO₂ avoided, equivalent trees, weekly streak, and auto-awarded badges (`first_ride`, `ten_trips`, `eco_warrior`, `reliable_host`, `trusted_commuter`). |
-| **Shareable Impact Card** | `react-native-view-shot` + `expo-sharing` generating a clean route + CO₂ impact card image for WhatsApp/Instagram without external tracking links. |
-| **Offline Resilience** | `@react-native-community/netinfo` banner + Zustand persisted queue for offline rating submissions, cash settlement marks, and safe-arrival check-ins that auto-flush on reconnect. |
+| **Commute Schedules & Smart Reminders** | `commute_schedules` table (days of week + time + route); checks if matching open rides exist for today's routine (`"2 rides match your 8:30 AM Hinjewadi commute"`), eliminating spam alerts. |
+| **Carpool Groups & Informal Tally** | `carpool_pools` & `pool_turn_logs` tables for recurring hostel/office buddies with a non-monetary **ride-turn / settled-in-person tally** (strictly respects the Money Rule: ₹0 handled by app). |
+| **Savings Dashboard & Eco Badges (`savings.tsx`)** | Connects to `GET /users/me/savings` + `GET /users/me/badges`: money saved, kg CO₂ avoided, equivalent trees, weekly streak, and auto-awarded badges (`first_ride`, `ten_trips`, `eco_warrior`, `reliable_host`, `trusted_commuter`). |
+| **Shareable Impact Card** | Built-in `Share.share` + styled Impact Summary Card generating a clean route + CO₂ summary for WhatsApp/Instagram without external tracking links. |
+| **Offline Resilience** | Reachability banner + Zustand persisted queue for offline rating submissions, cash settlement marks, and safe-arrival check-ins that auto-flush on reconnect. |
 
 ## API Endpoints (new)
 | Method | Path | Auth | Description |
 |---|---|---|---|
 | GET/POST/DELETE | /users/me/saved-places(/:id) | JWT | Saved Home/College/Work pins CRUD |
-| POST | /auth/verify-email, /auth/verify-phone | JWT | OTP verification endpoints (demo-bypassable via config) |
-| GET | /weather/pune | none | Hourly Pune rain forecast (Open-Meteo, cached 1 h) |
 | GET/POST/DELETE | /users/me/schedules(/:id) | JWT | Recurring commute schedule CRUD |
 | GET | /users/me/schedule-suggestions | JWT | Matching rides for today's scheduled commute |
-| GET/POST | /pools(/:id/join) | JWT | Commute pools + buddy tally |
+| GET/POST | /pools(/:id/join, /join-by-code, /:id/turns) | JWT | Commute pools + buddy ride-turn tally |
+| DELETE | /pools/:id/leave | JWT | Leave a carpool pool |
 | GET | /users/me/badges | JWT | Earned + upcoming achievement badges |
 
 ## Acceptance Checklist
 - [ ] Saved Place ("College") appears in `PlaceSearch.tsx` and fills search/publish in 1 tap.
-- [ ] Rain warning appears on bike rides when hourly forecast ≥ 50% (verified with mocked response).
-- [ ] Schedule cron sends notification only when matching rides exist or departure is imminent.
+- [ ] Schedule suggestions match today's active commute routine against open corridor trips.
+- [ ] Carpool buddy pools track non-monetary ride turns cleanly with ₹0 handled by the app.
 - [ ] `first_ride` badge auto-awards upon first completed booking/trip.
-- [ ] Offline rating queues in persisted store and succeeds automatically on reconnect.
+- [ ] Offline action queues in persisted store and flushes automatically on reconnect.
 
 ---
 

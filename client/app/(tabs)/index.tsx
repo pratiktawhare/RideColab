@@ -14,7 +14,7 @@ import { useTripsStore } from '@/store/tripsStore';
 import { RiderPassengerToggle } from '@/components/RiderPassengerToggle';
 import { PlaceSearch } from '@/components/PlaceSearch';
 import { AppButton } from '@/components/AppButton';
-import { userApi, notificationsApi, GeoResult } from '@/services/api';
+import { userApi, notificationsApi, schedulesApi, GeoResult, ScheduleSuggestion } from '@/services/api';
 import { RideMap, useCurrentPosition, type CameraRef } from '@/components/RideMap';
 import { env } from '@/constants/env';
 import * as ExpoLocation from 'expo-location';
@@ -59,6 +59,7 @@ export default function HomeScreen() {
   const [mapLoaded, setMapLoaded] = useState(false);
   const [fullMapLoaded, setFullMapLoaded] = useState(false);
   const [unreadNotifications, setUnreadNotifications] = useState(0);
+  const [scheduleSuggestions, setScheduleSuggestions] = useState<ScheduleSuggestion[]>([]);
   const hasCenteredRef = useRef(false);
   const hasFullCenteredRef = useRef(false);
 
@@ -67,6 +68,10 @@ export default function HomeScreen() {
       notificationsApi
         .list(1)
         .then((res) => setUnreadNotifications(res.unread_count))
+        .catch(() => {});
+      schedulesApi
+        .suggestions()
+        .then(setScheduleSuggestions)
         .catch(() => {});
     }, []),
   );
@@ -267,6 +272,43 @@ export default function HomeScreen() {
                 <Text style={[styles.quickLabel, { color: c.text }]}>My bookings</Text>
               </TouchableOpacity>
             </View>
+
+            {/* Scheduled Commutes today */}
+            {scheduleSuggestions.length > 0 && (
+              <View style={[styles.routesCard, { backgroundColor: c.surface, borderColor: c.border }]}>
+                <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <Text style={[styles.sectionTitle, { color: c.text }]}>⏰ Today&apos;s Scheduled Commutes</Text>
+                  {/* eslint-disable-next-line @typescript-eslint/no-explicit-any */}
+                  <TouchableOpacity onPress={() => router.push('/saved-places' as any)}>
+                    <Text style={{ color: c.accent, fontWeight: '700', fontSize: 12 }}>Manage</Text>
+                  </TouchableOpacity>
+                </View>
+                {scheduleSuggestions.map((sg) => (
+                  <TouchableOpacity
+                    key={sg.schedule_id}
+                    style={[styles.routePill, { backgroundColor: c.background, borderColor: c.border }]}
+                    onPress={() => {
+                      setOrigin({ label: sg.origin_label, lat: sg.origin_lat, lng: sg.origin_lng, source: 'landmark' });
+                      setDestination({ label: sg.dest_label, lat: sg.dest_lat, lng: sg.dest_lng, source: 'landmark' });
+                      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+                      router.push('/search-rides' as any);
+                    }}
+                  >
+                    <View style={{ flex: 1 }}>
+                      <Text style={[styles.routePillText, { color: c.text }]}>
+                        {sg.schedule_label} · {sg.depart_time}
+                      </Text>
+                      <Text style={{ color: sg.matching_trips.length > 0 ? c.accent : c.textMuted, fontSize: 12, fontWeight: '600' }}>
+                        {sg.matching_trips.length > 0
+                          ? `${sg.matching_trips.length} matching open ride(s) right now`
+                          : 'Tap to search today'}
+                      </Text>
+                    </View>
+                    <Text style={{ color: c.accent, fontWeight: '700', fontSize: 13 }}>Find →</Text>
+                  </TouchableOpacity>
+                ))}
+              </View>
+            )}
 
             {/* Popular commute corridors in Pune */}
             <View style={[styles.routesCard, { backgroundColor: c.surface, borderColor: c.border }]}>

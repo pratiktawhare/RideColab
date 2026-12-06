@@ -215,19 +215,34 @@ describe('POST /api/v1/trips', () => {
   });
 
   it('enforces weekly limit after 14 trips', async () => {
-    // Force weekly_trips_used to 14
-    await query(
-      `UPDATE users SET weekly_trips_used = 14 WHERE id = $1`,
-      [userId],
+    const cfgRes = await query<{ value: string }>(
+      `SELECT value FROM app_config WHERE key = 'trip.weekly_limit'`,
     );
-    const res = await request(app)
-      .post('/api/v1/trips')
-      .set('Authorization', `Bearer ${accessToken}`)
-      .send(tripPayload());
-    expect(res.status).toBe(403);
-    expect(res.body.error.code).toBe('WEEKLY_LIMIT_EXCEEDED');
-    // Reset for subsequent tests
-    await query(`UPDATE users SET weekly_trips_used = 0 WHERE id = $1`, [userId]);
+    const prevVal = cfgRes.rows[0]?.value;
+    const configuredLimit = parseInt(prevVal ?? '14', 10);
+
+    try {
+      const targetUsed = configuredLimit > 0 ? configuredLimit : 14;
+      if (configuredLimit <= 0) {
+        await query(`UPDATE app_config SET value = '14' WHERE key = 'trip.weekly_limit'`);
+      }
+
+      await query(
+        `UPDATE users SET weekly_trips_used = $2 WHERE id = $1`,
+        [userId, targetUsed],
+      );
+      const res = await request(app)
+        .post('/api/v1/trips')
+        .set('Authorization', `Bearer ${accessToken}`)
+        .send(tripPayload());
+      expect(res.status).toBe(403);
+      expect(res.body.error.code).toBe('WEEKLY_LIMIT_EXCEEDED');
+    } finally {
+      if (configuredLimit <= 0 && prevVal !== undefined) {
+        await query(`UPDATE app_config SET value = $1 WHERE key = 'trip.weekly_limit'`, [prevVal]);
+      }
+      await query(`UPDATE users SET weekly_trips_used = 0 WHERE id = $1`, [userId]);
+    }
   });
 });
 

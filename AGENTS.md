@@ -18,7 +18,7 @@
 
 > **The rider can NEVER charge more than the real calculated cost of the trip.**
 > **The app takes NO commission and NEVER handles money.**
-> **Passengers pay riders directly via UPI deep link or simulated demo payment.**
+> **Passengers settle cost shares directly with the rider in cash / in person (`cash-ack` acknowledgement).**
 
 This rule MUST be enforced **server-side** on every:
 - `POST /api/v1/trips` — reject if `fare_set > fare_cap`
@@ -44,17 +44,16 @@ RideColab/
 │   └── assets/      Images, fonts, icons
 ├── server/          Express · TypeScript · Node.js 20 LTS
 │   └── src/
-│       ├── routes/      Express route definitions
-│       ├── controllers/ Request handlers
-│       ├── services/    matching/ fare/ routing/ live/ trust/ notifications/
-│       ├── db/          migrations/ queries/ pool/ seed
+│       ├── routes/      Express route definitions (auth, users, trips, search, bookings, live, ratings, trust, savings, communities, rideAlerts, notifications, admin, fare)
+│       ├── services/    matching, fare, routing, geocoding, live, ratings, savings, trust, communities, rideAlerts, notifications, auth, bookings, trips, chat, safety
+│       ├── db/          migrations/ (001–009+) queries/ pool/ seed
 │       ├── middleware/  authenticate/ validate/ errorHandler/ rateLimiter
 │       ├── data/        vehicle_mileage.csv  ranking_weights.json
 │       ├── utils/       Shared helpers
-│       └── index.ts     Entry point
-├── admin/           React · Vite · TypeScript — admin web panel
+│       └── index.ts     Entry point + Socket.io server
+├── admin/           React 19 · Vite 8 · TypeScript — Operations & Safety Console (api.ts, components/, App.tsx)
 ├── notebooks/       Python — local data science only (NOT deployed)
-└── docs/            implementation-plan.md, progress-report.md, legal-note.md, evaluation.md
+└── docs/            implementation-plan.md, progress-report.md, user-verification-plan.md, legal-note.md, evaluation.md, api-docs.md
 ```
 
 ---
@@ -69,14 +68,14 @@ RideColab/
 | Backend | Express 5 + TypeScript + Socket.io | Node 20 LTS |
 | Database | PostgreSQL 16 + PostGIS on Neon | Free tier |
 | Cache | Upstash Redis (in-memory fallback) | CacheAdapter interface |
-| Routing API | OpenRouteService | 2K directions/day — cache aggressively |
-| Geocoding | ORS + built-in landmarks table | 1K/day — landmarks first |
+| Routing API | OpenRouteService (HeiGIT) + OSRM fallback | Cache in `route_cache`; zero calls at search time |
+| Geocoding | Pune-first Photon + Nominatim + `landmarks` | 24h `geocoding_cache`; built-in Pune landmarks offline fallback |
 | Map Tiles | OpenFreeMap | URL in MAP_TILE_URL config |
-| Push | Expo Push Service | Free |
+| Push & Inbox | Expo Push + `user_notifications` | Event-driven alerts + in-app Notification Inbox |
 | Weather | Open-Meteo | Free, no key |
-| Auth | bcrypt + JWT (access 15 min, refresh 7 days) | |
-| Payments | UPI deep link only | No money handled |
-| Admin | React + Vite | Deployed on Vercel/Netlify |
+| Auth | bcrypt + JWT (access 15 min, refresh 7 days) | Email OTP verification in `docs/user-verification-plan.md` |
+| Payments | Direct cash / in-person settlement | `POST /bookings/:id/cash-ack`; zero money handled |
+| Admin | React + Vite Operations Console | Dashboard, SOS queue, Reports, Communities, Users, Fuel & Config |
 | Testing | Jest + Supertest + RNTL + Playwright | |
 
 ---
@@ -85,9 +84,9 @@ RideColab/
 
 | Service | Limit | Rule |
 |---|---|---|
-| ORS Directions | 2,000/day | NEVER call at search time. Cache by rounded coords. |
-| ORS Geocoding | 1,000/day | Check landmarks table first. Cache 24 h. |
-| Neon DB | 500 MB, 10 GB transfer | Store route geometry once. Delete live locations post-trip. |
+| ORS Directions / OSRM | 2,000 ORS/day | NEVER call at search time. Cache by rounded coords in `route_cache`; fall back to OSRM. |
+| Geocoding (Photon / Nominatim / Landmarks) | Public limits | Check `landmarks` & 24h `geocoding_cache` first; Pune Metro bounding box priority. |
+| Neon DB | 500 MB, 10 GB transfer | Store route geometry once (simplify polylines in Phase 14); purge `live_locations` post-trip & daily. |
 | Upstash Redis | 500K commands/month | Live locations + top-level cache only. In-memory fallback must always work. |
 | EAS Build | 30 build-min/month | Build only at major milestones. |
 | Render | Sleeps after 15 min idle | Keep-alive cron + ColdStartScreen UX. |
@@ -140,6 +139,7 @@ import { authStore } from '@/store/authStore';
 6. **Secrets** — never hardcode. Never commit `.env`. Always use `.env.example` with comments.
 7. **Git** — one commit per phase with prefix `phase-N: ...`. No force-push on main.
 8. **Tests** — write tests alongside the feature. Run before committing.
+9. **UI Copy** — never mention third-party rideshare brand names (e.g., BlaBlaCar, Quick Ride, sRide) in user-facing UI text.
 
 ---
 
@@ -156,18 +156,20 @@ import { authStore } from '@/store/authStore';
 
 ---
 
-## Legal Guardrails
+## Product & Legal Guardrails
 
-- Cost-sharing only — no profit, no commission, no surge pricing.
-- Weekly trip limit per rider: **14 trips** (configurable in `app_config`).
-- Fare cap enforced server-side on every request.
-- Maharashtra Motor Vehicle Aggregator Rules 2026 referenced in `docs/legal-note.md`.
-- Disclaimer must be visible in-app: "Not a taxi service. No commission. Student project."
-- India DPDP Act 2023: minimum data, consent on signup, delete on request, live location only during trip.
+- **Cost-sharing only** — no profit, no commission, no surge pricing; direct cash/in-person settlement only.
+- **Weekly trip limit**: `trip.weekly_limit` in `app_config` (default **14 trips/week**, set `0` to disable; counted once on `POST /trips`).
+- **Fare cap** enforced server-side on every request.
+- **Open Communities**: 1-tap open membership without official domain email or admin approval wait (`invite_code` shortcut + optional peer vouching supported).
+- **Maharashtra Motor Vehicle Aggregator Rules 2026** referenced in `docs/legal-note.md`.
+- **Disclaimer** must be visible in-app: "Not a taxi service. No commission. Student project."
+- **India DPDP Act 2023**: minimum data, consent on signup, delete on request, ephemeral `live_locations` only during active trips.
 
 ---
 
 ## Phase Progress
 
-See `docs/progress-report.md` for current phase status and phase reports.
-See `docs/implementation-plan.md` for the full 15-phase plan.
+- Current status & phase reports: `docs/progress-report.md` (Phases 1–11 complete).
+- Full roadmap (Phases 1–15): `docs/implementation-plan.md`
+- Standalone Email Verification Plan: `docs/user-verification-plan.md`

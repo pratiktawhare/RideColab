@@ -335,6 +335,21 @@ export default function CommunityScreen() {
           }
           showsVerticalScrollIndicator={false}
         >
+          {/* Carpool Buddy Pools Shortcut */}
+          <TouchableOpacity
+            style={[styles.poolShortcutCard, { backgroundColor: c.surface, borderColor: c.border }]}
+            // eslint-disable-next-line @typescript-eslint/no-explicit-any
+            onPress={() => router.push('/pools' as any)}
+          >
+            <View style={{ flex: 1 }}>
+              <Text style={[styles.postAuthor, { color: c.text }]}>🚘 Buddy Carpool Pools & Turn Tally</Text>
+              <Text style={[styles.postTime, { color: c.textSecondary }]}>
+                Rotate driving turns with hostel or office friends · ₹0 handled in app
+              </Text>
+            </View>
+            <Text style={{ color: c.accent, fontWeight: '800', fontSize: 13 }}>Open →</Text>
+          </TouchableOpacity>
+
           {/* Pending Community Requests */}
           {myPending.map((pend) => (
             <View
@@ -880,6 +895,14 @@ const styles = StyleSheet.create({
   },
   pendingTitle: { fontSize: 14, fontWeight: '700', color: '#92400E' },
   pendingSub: { fontSize: 12, color: '#B45309' },
+  poolShortcutCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    borderWidth: 1,
+    borderRadius: 12,
+    padding: 13,
+  },
 
   switcherRow: { gap: 8, paddingBottom: 2 },
   commPill: {

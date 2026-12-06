@@ -10,7 +10,9 @@ import { StatusBar } from 'expo-status-bar';
 import * as SplashScreen from 'expo-splash-screen';
 import { useAuthStore } from '@/store/authStore';
 import { useThemeStore, hydrateTheme } from '@/store/themeStore';
+import { useOfflineStore } from '@/store/offlineStore';
 import { ColdStartScreen } from '@/components/ColdStartScreen';
+import { OfflineBanner } from '@/components/OfflineBanner';
 import { healthApi } from '@/services/api';
 import { registerForPushNotifications } from '@/services/notifications';
 import '@/i18n'; // initialise i18n
@@ -75,7 +77,7 @@ export default function RootLayout() {
         if (!resolved) setColdStart(true);
       }, 3000);
 
-      await Promise.all([hydrate(), hydrateTheme()]);
+      await Promise.all([hydrate(), hydrateTheme(), useOfflineStore.getState().hydrate()]);
       resolved = true;
       clearTimeout(coldTimer);
       setColdStart(false);
@@ -106,6 +108,7 @@ export default function RootLayout() {
     <GestureHandlerRootView style={{ flex: 1 }}>
       <QueryClientProvider client={queryClient}>
         <StatusBar style={scheme === 'dark' ? 'light' : 'dark'} />
+        <OfflineBanner />
         <AuthGate />
         <Stack screenOptions={{ headerShown: false }}>
           <Stack.Screen name="(tabs)" />
@@ -115,6 +118,8 @@ export default function RootLayout() {
           <Stack.Screen name="trip-detail" options={{ animation: 'slide_from_right' }} />
           <Stack.Screen name="booking-detail" options={{ animation: 'slide_from_right' }} />
           <Stack.Screen name="notifications" options={{ animation: 'slide_from_right' }} />
+          <Stack.Screen name="saved-places" options={{ animation: 'slide_from_right' }} />
+          <Stack.Screen name="pools" options={{ animation: 'slide_from_right' }} />
           <Stack.Screen name="live-ride" options={{ animation: 'slide_from_bottom', gestureEnabled: false }} />
         </Stack>
       </QueryClientProvider>

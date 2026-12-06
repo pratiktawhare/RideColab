@@ -64,6 +64,18 @@ export default function AccountScreen() {
             label="🌐 Language"
             right={<Text style={[styles.rowValue, { color: c.textSecondary }]}>English</Text>}
           />
+          <TouchableOpacity onPress={() => router.push('/saved-places' as any)}>
+            <Row
+              label="⭐ Saved Places & Schedules"
+              right={<Text style={[styles.rowValue, { color: c.accent }]}>Manage →</Text>}
+            />
+          </TouchableOpacity>
+          <TouchableOpacity onPress={() => router.push('/pools' as any)}>
+            <Row
+              label="🚘 Buddy Carpool Pools"
+              right={<Text style={[styles.rowValue, { color: c.accent }]}>Open →</Text>}
+            />
+          </TouchableOpacity>
           <TouchableOpacity onPress={() => router.push('/my-vehicles' as any)}>
             <Row
               label="🚗 My Vehicles"

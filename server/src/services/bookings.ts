@@ -5,6 +5,7 @@ import { query, withTransaction } from '~/db/pool';
 import { logger } from '~/utils/logger';
 import { sendPushToUser } from '~/services/notifications';
 import { clearTripLocations } from '~/services/live';
+import { evaluateAndGetBadges } from '~/services/badges';
 
 // ── Types ─────────────────────────────────────────────────────
 export type BookingStatus = 'pending' | 'accepted' | 'started' | 'completed' | 'declined' | 'cancelled';
@@ -641,6 +642,10 @@ export async function completeRide(bookingId: string, riderId: string): Promise<
     `You've arrived at ${dest_label}. Please rate your rider.`,
     { bookingId, screen: 'booking-detail' },
   ).catch(() => {});
+
+  // Auto-award milestone badges asynchronously
+  void evaluateAndGetBadges(passenger_id).catch(() => {});
+  void evaluateAndGetBadges(riderId).catch(() => {});
 
   return getBookingById(bookingId, riderId) as Promise<BookingRow>;
 }

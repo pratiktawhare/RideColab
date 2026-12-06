@@ -10,12 +10,13 @@ import {
   RefreshControl,
   ActivityIndicator,
   TouchableOpacity,
+  Share,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
 import { useThemeStore } from '@/store/themeStore';
 import { useAuthStore } from '@/store/authStore';
-import { savingsApi, SavingsSummary } from '@/services/api';
+import { savingsApi, badgesApi, SavingsSummary, BadgeStatus } from '@/services/api';
 
 export default function SavingsScreen() {
   const router = useRouter();
@@ -24,6 +25,8 @@ export default function SavingsScreen() {
   const { user } = useAuthStore();
 
   const [savings, setSavings] = useState<SavingsSummary | null>(null);
+  const [badges, setBadges] = useState<BadgeStatus[]>([]);
+  const [earnedCount, setEarnedCount] = useState(0);
   const [loading, setLoading] = useState<boolean>(true);
   const [refreshing, setRefreshing] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
@@ -32,8 +35,13 @@ export default function SavingsScreen() {
     if (!isRefresh) setLoading(true);
     setError(null);
     try {
-      const data = await savingsApi.getSavings();
+      const [data, badgeRes] = await Promise.all([
+        savingsApi.getSavings(),
+        badgesApi.getMyBadges().catch(() => ({ badges: [], earned_count: 0, total_count: 5 })),
+      ]);
       setSavings(data);
+      setBadges(badgeRes.badges);
+      setEarnedCount(badgeRes.earned_count);
     } catch (err: unknown) {
       setError((err as Error).message ?? 'Failed to load savings');
     } finally {
@@ -72,6 +80,20 @@ export default function SavingsScreen() {
   // Equivalent trees calculation (1 tree absorbs ~20 kg CO2 / year)
   const co2Kg = savings?.co2_avoided_kg ?? 0;
   const treeEquiv = (co2Kg / 20).toFixed(2);
+
+  const handleShareImpact = async () => {
+    const savedRs = Math.round(savings?.money_saved ?? 0);
+    const distKm = Math.round(savings?.total_distance_km ?? 0);
+    const trips = savings?.total_trips ?? 0;
+    await Share.share({
+      message:
+        `🚗 My RideColab Pune Impact!\n` +
+        `💰 ₹${savedRs} saved across ${trips} shared rides (${distKm} km)\n` +
+        `🌱 ${co2Kg.toFixed(1)} kg CO₂ avoided (≈ ${treeEquiv} trees/year)\n` +
+        `🏅 ${earnedCount}/${badges.length || 5} Commuter Badges unlocked\n` +
+        `Share the road. Split the cost. Nobody profits.`,
+    }).catch(() => {});
+  };
 
   return (
     <SafeAreaView style={[styles.root, { backgroundColor: c.background }]} edges={['top']}>
@@ -180,6 +202,57 @@ export default function SavingsScreen() {
               </View>
             </View>
 
+            {/* Shareable Impact Card */}
+            <TouchableOpacity
+              style={[styles.shareCard, { backgroundColor: c.primary }]}
+              onPress={() => void handleShareImpact()}
+              activeOpacity={0.85}
+            >
+              <View style={{ flex: 1, gap: 2 }}>
+                <Text style={styles.shareTitle}>📤 Share Your Pune Impact Card</Text>
+                <Text style={styles.shareSub}>
+                  Share ₹{Math.round(savings?.money_saved ?? 0)} saved & {co2Kg.toFixed(1)} kg CO₂ avoided with friends
+                </Text>
+              </View>
+              <Text style={styles.shareCta}>Share →</Text>
+            </TouchableOpacity>
+
+            {/* Achievement Badges Shelf */}
+            {badges.length > 0 && (
+              <View style={[styles.infoCard, { backgroundColor: c.surface, borderColor: c.border }]}>
+                <View style={styles.badgeHeaderRow}>
+                  <Text style={[styles.infoTitle, { color: c.text }]}>🏅 Commuter Badges</Text>
+                  <Text style={[styles.badgeCountText, { color: c.accent }]}>
+                    {earnedCount} / {badges.length} unlocked
+                  </Text>
+                </View>
+                <View style={styles.badgeGrid}>
+                  {badges.map((b) => (
+                    <View
+                      key={b.key}
+                      style={[
+                        styles.badgeCard,
+                        {
+                          backgroundColor: b.earned ? c.accentMuted : c.inputBg,
+                          borderColor: b.earned ? c.accent : c.border,
+                          opacity: b.earned ? 1 : 0.72,
+                        },
+                      ]}
+                    >
+                      <Text style={styles.badgeIcon}>{b.icon}</Text>
+                      <Text style={[styles.badgeTitle, { color: c.text }]}>{b.title}</Text>
+                      <Text style={[styles.badgeDesc, { color: c.textSecondary }]} numberOfLines={2}>
+                        {b.description}
+                      </Text>
+                      <Text style={[styles.badgeProgress, { color: b.earned ? c.accent : c.textMuted }]}>
+                        {b.earned ? '✓ Unlocked' : `${b.progress} / ${b.target}`}
+                      </Text>
+                    </View>
+                  ))}
+                </View>
+              </View>
+            )}
+
             {/* Zero-Commission Cost Sharing Info */}
             <View style={[styles.infoCard, { backgroundColor: c.surface, borderColor: c.border }]}>
               <Text style={[styles.infoTitle, { color: c.text }]}>
@@ -280,4 +353,28 @@ const styles = StyleSheet.create({
     marginTop: 8,
   },
   findRideBtnText: { color: '#FFFFFF', fontWeight: '700', fontSize: 15 },
+  shareCard: {
+    borderRadius: 16,
+    padding: 16,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+  },
+  shareTitle: { color: '#FFFFFF', fontSize: 15, fontWeight: '800' },
+  shareSub: { color: 'rgba(255,255,255,0.8)', fontSize: 12 },
+  shareCta: { color: '#5EEAD4', fontSize: 13, fontWeight: '800' },
+  badgeHeaderRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 },
+  badgeCountText: { fontSize: 12, fontWeight: '700' },
+  badgeGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  badgeCard: {
+    width: '48%',
+    borderWidth: 1,
+    borderRadius: 12,
+    padding: 10,
+    gap: 3,
+  },
+  badgeIcon: { fontSize: 22 },
+  badgeTitle: { fontSize: 13, fontWeight: '700' },
+  badgeDesc: { fontSize: 11, lineHeight: 15 },
+  badgeProgress: { fontSize: 11, fontWeight: '700', marginTop: 2 },
 });

@@ -31,6 +31,8 @@ import notificationsRouter from '~/routes/notifications';
 import rideAlertsRouter from '~/routes/rideAlerts';
 import communitiesRouter from '~/routes/communities';
 import adminRouter from '~/routes/admin';
+import commuterRouter from '~/routes/commuter';
+import poolsRouter from '~/routes/pools';
 import { resetWeeklyCounters, materialiseRecurringTrips } from '~/services/trips';
 import { query } from '~/db/pool';
 import {
@@ -126,7 +128,9 @@ app.use('/api/v1/auth', authRouter);
 // catalog has no auth — must be before usersRouter
 app.use('/api/v1/catalog', catalogRouter);
 app.use('/api/v1/users/me/vehicles', myVehiclesRouter);
+app.use('/api/v1/users/me', commuterRouter);
 app.use('/api/v1/users', usersRouter);
+app.use('/api/v1/pools', poolsRouter);
 app.use('/api/v1/geocoding', geocodingRouter);
 app.use('/api/v1/trips', tripsRouter);
 app.use('/api/v1/fare', fareRouter);
