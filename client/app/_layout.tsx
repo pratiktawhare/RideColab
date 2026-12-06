@@ -13,6 +13,7 @@ import { useThemeStore, hydrateTheme } from '@/store/themeStore';
 import { useOfflineStore } from '@/store/offlineStore';
 import { ColdStartScreen } from '@/components/ColdStartScreen';
 import { OfflineBanner } from '@/components/OfflineBanner';
+import { UpdateGate } from '@/components/UpdateGate';
 import { ErrorBoundary } from '@/components/ErrorBoundary';
 import { healthApi } from '@/services/api';
 import { registerForPushNotifications } from '@/services/notifications';
@@ -118,6 +119,7 @@ export default function RootLayout() {
       <GestureHandlerRootView style={{ flex: 1 }}>
         <QueryClientProvider client={queryClient}>
           <StatusBar style={scheme === 'dark' ? 'light' : 'dark'} />
+          <UpdateGate />
           <OfflineBanner />
           <AuthGate />
           <Stack screenOptions={{ headerShown: false }}>

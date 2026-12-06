@@ -764,7 +764,26 @@ Tests: 9 passed, 9 total
 ---
 
 ### Phase 15 Report
-**Status**: ⏳ Not started
+**Status**: ✅ Code, CI/CD, Deployment Configs & Docs Complete — Ready for Cloud Provisioning & Pilot Rollout (2026-12-06)
+
+#### What Was Built:
+- **GitHub Actions CI (`.github/workflows/ci.yml`)**:
+  - `typecheck-and-build` job checking TypeScript (`server`, `client`, `admin`), ESLint/Oxlint, and Vite/Server production builds.
+  - `server-tests` job spinning up a `postgis/postgis:16-3.4` container, applying `db:migrate` + `db:seed`, and running Jest suites (`auth`, `phase7`, `phase9`, `phase11`, `phase12`, `phase14`).
+- **Deployment Blueprints & Environment Configs**:
+  - `render.yaml`: Render free-tier web service blueprint (`ridecolab-api`, `/api/v1/health`, env sync placeholders).
+  - `admin/vercel.json` & `admin/.env.example`: Vercel/Netlify SPA rewrite rules and `VITE_API_BASE_URL` configuration.
+  - `client/eas.json`: Android APK build configuration (`buildType: "apk"`) with `preview` and `production` OTA update channels.
+- **Health Redis Probe, Version Endpoint & Mobile Update Gate**:
+  - `server/src/config/app.ts` & `server/.env.example`: Added `MIN_CLIENT_VERSION`, `LATEST_CLIENT_VERSION`, and `APK_DOWNLOAD_URL`.
+  - `server/src/routes/health.ts`: Enhanced `GET /api/v1/health` with live `redis` status (`connected` / `in_memory`) and `GET /api/v1/version` returning `version`, `minClientVersion`, `apkUrl`, and `otaChannel`.
+  - `client/components/UpdateGate.tsx`, `client/services/api.ts`, & `client/app/_layout.tsx`: Added non-blocking soft-update banner and blocking force-update modal driven by `/api/v1/version`.
+- **Database Snapshot & Pilot Package**:
+  - `docs/db-schema.sql`: Consolidated PostgreSQL + PostGIS schema snapshot across migrations `001`–`012`.
+  - `README.md`, `docs/demo-script.md`, & `docs/pilot-checklist.md`: Architecture diagram, 5-step setup, 10-minute live demo script, external deployment guide (Upstash, Render, Vercel, cron-job.org, EAS/Gradle), and 20–30 commuter pilot checklist.
+
+#### External User Rollout Remaining:
+- Provision external free-tier accounts/services (Upstash Redis, Render, Vercel/Netlify, cron-job.org, optional Firebase Auth / Google OAuth) and run preview/release APK build when ready to onboard Pune pilot commuters.
 
 ---
 

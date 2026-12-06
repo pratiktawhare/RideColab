@@ -45,6 +45,10 @@ const envSchema = z.object({
   GOOGLE_CLIENT_ID: z.string().optional(),
   GOOGLE_CLIENT_SECRET: z.string().optional(),
   GOOGLE_CALLBACK_URL: z.string().optional(),
+  // Phase 15: Version gate & OTA release controls
+  MIN_CLIENT_VERSION: z.string().default('1.0.0'),
+  LATEST_CLIENT_VERSION: z.string().default('1.0.0'),
+  APK_DOWNLOAD_URL: z.string().optional(),
 });
 
 const parsed = envSchema.safeParse(process.env);

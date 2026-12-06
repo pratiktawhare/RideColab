@@ -293,4 +293,17 @@ describe('Phase 14 — Hardening, Security, Compliance & Storage Polish', () => 
       expect(shareRes.text).not.toContain('rider@demo.ridecolab.dev');
     }
   });
+
+  it('returns /health (db + redis telemetry) and /version release metadata', async () => {
+    const healthRes = await request(app).get('/api/v1/health');
+    expect(healthRes.status).toBe(200);
+    expect(healthRes.body.data.status).toBe('ok');
+    expect(healthRes.body.data.db?.status).toBe('ok');
+    expect(['in_memory', 'connected']).toContain(healthRes.body.data.redis?.status);
+
+    const versionRes = await request(app).get('/api/v1/version');
+    expect(versionRes.status).toBe(200);
+    expect(versionRes.body.data.minClientVersion).toBeTruthy();
+    expect(versionRes.body.data.version).toBeTruthy();
+  });
 });

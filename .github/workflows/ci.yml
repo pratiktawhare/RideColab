@@ -1,0 +1,91 @@
+name: RideColab CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  typecheck-and-build:
+    name: Typecheck & Build (Server, Client, Admin)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+
+      - name: Install root workspace dependencies (server + admin)
+        run: npm ci
+
+      - name: Install mobile client dependencies
+        run: npm --prefix client ci
+
+      - name: Server TypeScript check & production build
+        run: |
+          npx --prefix server tsc -p server/tsconfig.json --noEmit
+          npm --prefix server run build
+
+      - name: Client TypeScript check
+        run: npx --prefix client tsc -p client/tsconfig.json --ignoreDeprecations 6.0 --noEmit
+
+      - name: Admin lint & Vite production build
+        run: |
+          npm --prefix admin run lint
+          npm --prefix admin run build
+
+  server-tests:
+    name: Server Integration Tests (PostGIS + Express)
+    runs-on: ubuntu-latest
+    needs: typecheck-and-build
+
+    services:
+      postgres:
+        image: postgis/postgis:16-3.4
+        env:
+          POSTGRES_USER: ridecolab
+          POSTGRES_PASSWORD: ridecolab_ci_password
+          POSTGRES_DB: ridecolab_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U ridecolab -d ridecolab_test"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=5
+
+    env:
+      NODE_ENV: test
+      PORT: 4000
+      DATABASE_URL: postgresql://ridecolab:ridecolab_ci_password@localhost:5432/ridecolab_test
+      JWT_SECRET: ci-test-jwt-secret-must-be-at-least-32-chars-long
+      SERVER_CHAT_SECRET: ci-test-chat-secret-32-chars-minimum-ok
+      MAINTENANCE_CRON_SECRET: ci-test-cron-secret-16chars
+      ALLOWED_ORIGINS: http://localhost:5173,http://localhost:8081
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run database migrations & seed
+        run: |
+          npm --prefix server run db:migrate
+          npm --prefix server run db:seed
+
+      - name: Run core & Phase 14 Jest test suites
+        run: |
+          npm --prefix server test -- tests/auth.test.ts tests/phase7.test.ts tests/phase9.test.ts tests/phase11.test.ts tests/phase12.test.ts tests/phase14.test.ts

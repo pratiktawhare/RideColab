@@ -1,20 +1,32 @@
 # RideColab 🛵🚗
 ### "Share the road. Split the cost. Nobody profits."
 
-A free, peer-to-peer **cost-sharing ride pooling app** for Pune, India.
-Built for students and daily commuters. Zero commission. No money handled by us.
+A free, peer-to-peer **cost-sharing ride pooling app** built for students and daily commuters in **Pune, India**.
+Zero commission. No profit. No money handled by the app — direct cash / in-person settlement (`cash-ack`) only.
 
 ---
 
-## What is RideColab?
+## System Architecture
 
-RideColab connects riders (who already have a vehicle and are making a trip) with passengers
-heading along the same route — splitting only the real fuel and running cost equally.
+```mermaid
+flowchart LR
+  Mobile["Mobile App (Expo / React Native + MapLibre)"] -->|HTTPS REST + Socket.io| API["Backend API (Express + TypeScript on Render)"]
+  Admin["Admin Ops Console (React 19 + Vite on Vercel)"] -->|HTTPS REST (JWT)| API
+  API -->|PostGIS Spatial + Persistence| DB["Neon PostgreSQL 16 + PostGIS"]
+  API -->|Live GPS & Geo Cache| Redis["Upstash Redis (In-Memory Fallback)"]
+  API -->|Routing| ORS["OpenRouteService + OSRM Fallback"]
+  API -->|Pune Geocoding| Geo["Photon + Nominatim + Local Landmarks"]
+  API -->|Push Alerts| Expo["Expo Push Service"]
+```
 
-- **Riders** post trips they're already making.
-- **Passengers** search for rides along their route.
-- **Cost split** is capped at the actual fuel cost. The rider can never profit.
-- **Communities** (colleges, companies, societies) can form private pools.
+---
+
+## Core Guardrails
+
+- **The Money Rule**: Server-side enforced cost cap (`fare_set <= fare_cap`) calculated from live fuel/EV energy prices and vehicle mileage. Riders never profit; the app charges **₹0 commission**.
+- **Open Commuter Communities**: 1-tap open joining for Pune colleges, IT parks, and residential hubs + invite codes + peer vouching.
+- **Safety First**: Live trip sharing URL (`/share/:token`), Socket.io room-isolated GPS tracking, route-deviation & unplanned-stop alerts, SOS log + emergency SMS contacts, bike helmet check, and women-only rides.
+- **Compliance**: Built around Maharashtra Motor Vehicle Aggregator Rules 2026 (`14 trips/week` default cap) and India DPDP Act 2023 (consent versioning, ephemeral live GPS, JSON export, account erasure). See [`docs/legal-note.md`](docs/legal-note.md).
 
 ---
 
@@ -22,104 +34,61 @@ heading along the same route — splitting only the real fuel and running cost e
 
 | Layer | Technology |
 |---|---|
-| Mobile App | React Native + Expo (TypeScript) |
-| Backend API | Node.js + Express (TypeScript) |
-| Database | PostgreSQL + PostGIS (Neon free) |
-| Admin Panel | React + Vite (TypeScript) |
-| Maps | MapLibre + OpenFreeMap tiles |
-| Auth | JWT (email + password) |
+| Mobile App | React Native + Expo SDK 51+ (TypeScript, Expo Router, Zustand, React Query) |
+| Maps | `@maplibre/maplibre-react-native` + OpenFreeMap tiles |
+| Backend API | Node.js 20 LTS + Express + TypeScript + Socket.io |
+| Database | PostgreSQL 16 + PostGIS (Neon free tier) |
+| Cache | Upstash Redis REST (`CacheAdapter` with automatic in-memory fallback) |
+| Admin Console | React 19 + Vite 8 (TypeScript) |
+| Offline ML / Sim | Python notebooks in `notebooks/` (`OSMnx`, `scikit-learn`, `DBSCAN` — local only) |
 
 ---
 
-## Prerequisites
-
-- **Node.js** 20 LTS — [nodejs.org](https://nodejs.org)
-- **npm** 9+ (comes with Node)
-- **Expo CLI** — `npm install -g expo-cli`
-- **Expo Go** app on your Android phone ([Play Store](https://play.google.com/store/apps/details?id=host.exp.exponent))
-- A free **Expo account** — [expo.dev](https://expo.dev) (for EAS builds)
-- A free **Neon account** — [neon.tech](https://neon.tech) (PostgreSQL DB, Phase 2)
-
----
-
-## Quick Start (Local Development)
+## Quick Start (5 Steps — Local Development)
 
 ```bash
-# 1. Clone the repository
-git clone https://github.com/YOUR_USERNAME/RideColab.git
-cd RideColab
-
-# 2. Install root + server + admin dependencies
+# 1. Install workspace dependencies (root, server, admin) and mobile client
 npm install
+npm --prefix client install
 
-# 3. Install client dependencies
-cd client && npm install && cd ..
-
-# 4. Set up environment variables
+# 2. Copy environment templates and fill DATABASE_URL, JWT_SECRET, ORS_API_KEY
 cp server/.env.example server/.env
 cp client/.env.example client/.env
 cp admin/.env.example admin/.env
-# → Edit each .env file with your actual values (see Environment Variables below)
 
-# 5. Run the server
-cd server && npm run dev
-# → http://localhost:4000
+# 3. Apply Neon PostgreSQL + PostGIS migrations & seed initial Pune data
+npm --prefix server run db:migrate
+npm --prefix server run db:seed
 
-# 6. Run the admin panel (new terminal)
-cd admin && npm run dev
-# → http://localhost:5173
+# 4. Start backend API (http://localhost:4000) & Admin Console (http://localhost:5173)
+npm --prefix server run dev
+npm --prefix admin run dev
 
-# 7. Run the mobile app (new terminal)
-cd client && npx expo start
-# → Scan the QR code with Expo Go on your phone
+# 5. Start Expo dev server for Android Dev Client / Expo Go
+npm --prefix client start
 ```
 
 ---
 
-## Environment Variables
-
-All required variables are documented in the `.env.example` files:
-- [`server/.env.example`](server/.env.example)
-- [`client/.env.example`](client/.env.example)
-- [`admin/.env.example`](admin/.env.example)
-
-Key variables to fill in:
-
-| Variable | File | Description |
-|---|---|---|
-| `DATABASE_URL` | server/.env | Neon PostgreSQL connection string |
-| `JWT_SECRET` | server/.env | Random secret for JWT signing |
-| `ORS_API_KEY` | server/.env | OpenRouteService API key (Phase 5) |
-| `EXPO_PUBLIC_API_URL` | client/.env | Your local server URL |
-
----
-
-## Running Tests
+## Verification & Testing
 
 ```bash
-# Server tests
-cd server && npm test
+# Typechecks & Admin production build
+npx --prefix server tsc -p server/tsconfig.json --noEmit
+npx --prefix client tsc -p client/tsconfig.json --ignoreDeprecations 6.0 --noEmit
+npm --prefix admin run build
 
-# Admin tests
-cd admin && npm test
+# Server integration & unit tests (requires DATABASE_URL)
+npm --prefix server test
 ```
+
+See [`.github/workflows/ci.yml`](.github/workflows/ci.yml) for the automated CI pipeline.
 
 ---
 
-## Mobile App — EAS Dev Build (for Map features)
+## Mobile Builds & MapLibre Note
 
-The map library (`@maplibre/maplibre-react-native`) requires a native build.
-Expo Go shows a placeholder image for the map screen.
-
-To build the full app with map support:
-```bash
-cd client
-eas build --profile development --platform android
-# Install the APK on your phone, then:
-npx expo start --dev-client
-```
-
-See [`docs/eas-dev-build.md`](docs/eas-dev-build.md) for the full guide.
+`@maplibre/maplibre-react-native` requires a native Android build (Expo Go uses a fallback view). See [`docs/eas-dev-build.md`](docs/eas-dev-build.md) and [`client/eas.json`](client/eas.json) for development and APK builds.
 
 ---
 
@@ -127,34 +96,31 @@ See [`docs/eas-dev-build.md`](docs/eas-dev-build.md) for the full guide.
 
 ```
 RideColab/
-├── client/      Mobile app (React Native + Expo)
-├── server/      Backend API (Express + TypeScript)
-├── admin/       Admin panel (React + Vite)
-├── notebooks/   Data science (Python, local only)
-└── docs/        Plans, guides, legal notes
+├── .github/workflows/   GitHub Actions CI
+├── admin/               React + Vite Operations & Safety Console
+├── client/              Expo / React Native Android-first mobile app
+├── server/              Express + TypeScript + Socket.io API & migrations
+├── notebooks/           Local Python simulation & ranking-weight calibration
+├── docs/                Plans, schema snapshot, demo script & pilot checklist
+├── render.yaml          Render production web service blueprint
+└── AGENTS.md            Developer & coding standards
 ```
 
 ---
 
-## Documentation
+## Documentation Index
 
-- [Implementation Plan](docs/implementation-plan.md) — 15-phase build plan
-- [Progress Report](docs/progress-report.md) — Phase completion status
-- [AGENTS.md](AGENTS.md) — Developer and AI agent conventions
-- [Legal Note](docs/legal-note.md) — Maharashtra carpooling rules reference
-- [EAS Dev Build Guide](docs/eas-dev-build.md) — Mobile build instructions
+- [`AGENTS.md`](AGENTS.md) — Engineering conventions, API response format & Money Rule
+- [`docs/implementation-plan.md`](docs/implementation-plan.md) — Full 15-phase roadmap
+- [`docs/progress-report.md`](docs/progress-report.md) — Phase 1–15 reports & test outputs
+- [`docs/db-schema.sql`](docs/db-schema.sql) — Consolidated PostgreSQL + PostGIS schema
+- [`docs/evaluation.md`](docs/evaluation.md) — Matching & ML ranking evaluation
+- [`docs/demo-script.md`](docs/demo-script.md) — 10-minute end-to-end live walkthrough
+- [`docs/pilot-checklist.md`](docs/pilot-checklist.md) — Production deployment & Pune pilot checklist
+- [`docs/legal-note.md`](docs/legal-note.md) — Aggregator Rules 2026 & DPDP Act 2023 reference
 
 ---
 
 ## Legal Disclaimer
 
-RideColab is a **student project** that facilitates cost-sharing only.
-It is not a taxi or cab aggregator. The platform takes no commission and never profits from rides.
-Users are responsible for complying with applicable laws.
-Verify compliance with the Maharashtra Motor Vehicle Aggregator Rules 2026 before any real-world use.
-
----
-
-## Contributing
-
-This is a student project. If you're contributing, read [`AGENTS.md`](AGENTS.md) first.
+RideColab is a **student project** for peer-to-peer cost sharing only. It is not a taxi or cab aggregator, collects no commission, and processes no payments. Verify compliance with the Maharashtra Motor Vehicle Aggregator Rules 2026 and DPDP Act 2023 before any public deployment.

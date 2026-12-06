@@ -1,5 +1,6 @@
 import { Router, Request, Response } from 'express';
 import { APP_NAME, env } from '~/config/app';
+import { cache } from '~/db/cache';
 
 const router = Router();
 
@@ -51,6 +52,19 @@ router.get('/health', async (_req: Request, res: Response) => {
     db = { status: 'error' };
   }
 
+  // Redis / cache connectivity check
+  let redis: { status: string } = {
+    status: env.REDIS_URL && env.REDIS_TOKEN ? 'configured' : 'in_memory',
+  };
+  try {
+    await cache.exists('health:probe');
+    if (env.REDIS_URL && env.REDIS_TOKEN) {
+      redis = { status: 'connected' };
+    }
+  } catch {
+    redis = { status: 'fallback_in_memory' };
+  }
+
   res.json({
     success: true,
     data: {
@@ -61,6 +75,7 @@ router.get('/health', async (_req: Request, res: Response) => {
       uptime_s: Math.floor(process.uptime()),
       cold_start_ms: now - serverStartTime,
       db,
+      redis,
     },
   });
 });
@@ -80,9 +95,10 @@ router.get('/version', (_req: Request, res: Response) => {
   res.json({
     success: true,
     data: {
-      version: env.APP_VERSION,
-      minClientVersion: '1.0.0',
-      apkUrl: null, // Filled in Phase 15 after EAS build
+      version: env.LATEST_CLIENT_VERSION,
+      minClientVersion: env.MIN_CLIENT_VERSION,
+      apkUrl: env.APK_DOWNLOAD_URL || null,
+      otaChannel: env.NODE_ENV === 'production' ? 'production' : 'preview',
     },
   });
 });

@@ -391,12 +391,23 @@ export const tripsApi = {
     }),
 };
 
-// ─── Health check ─────────────────────────────────────────────
+// ─── Health & Version check ───────────────────────────────────
+export interface VersionInfo {
+  version: string;
+  minClientVersion: string;
+  apkUrl: string | null;
+  otaChannel?: string;
+}
+
 export const healthApi = {
   check: () =>
     fetch(`${env.API_URL}/health`)
       .then((r) => r.json() as Promise<{ success: boolean }>)
       .catch(() => ({ success: false })),
+  version: () =>
+    fetch(`${env.API_URL}/version`)
+      .then((r) => r.json() as Promise<{ success: boolean; data?: VersionInfo }>)
+      .catch(() => ({ success: false as const, data: undefined })),
 };
 
 // ─── Search (Phase 7) ──────────────────────────────────────────
