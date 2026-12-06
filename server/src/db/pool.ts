@@ -12,9 +12,15 @@ if (!env.DATABASE_URL) {
   process.exit(1);
 }
 
+const isLocalDb =
+  (env.DATABASE_URL.includes('localhost') ||
+    env.DATABASE_URL.includes('127.0.0.1') ||
+    env.DATABASE_URL.includes('sslmode=disable')) &&
+  !env.DATABASE_URL.includes('sslmode=require');
+
 export const pool = new Pool({
   connectionString: env.DATABASE_URL,
-  ssl: { rejectUnauthorized: false },
+  ssl: isLocalDb ? false : { rejectUnauthorized: false },
   max: 5,
   // Neon free tier autosuspends after 5 min. Keep idle timeout well below
   // that so pg-pool releases connections before Neon kills them.
