@@ -129,6 +129,12 @@ describe('Phase 11 — Open Communities & Social Board', () => {
   });
 
   it('POST /communities/:id/vouch verifies a classmate peer', async () => {
+    await request(app)
+      .post(`/api/v1/communities/${existingCommId}/join`)
+      .set('Authorization', `Bearer ${passengerToken}`)
+      .send({})
+      .expect(200);
+
     const res = await request(app)
       .post(`/api/v1/communities/${existingCommId}/vouch`)
       .set('Authorization', `Bearer ${riderToken}`)
