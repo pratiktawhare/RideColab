@@ -75,28 +75,34 @@ const RefreshSchema = z.object({
 
 // ─── Google Strategy ─────────────────────────────────────────
 
-passport.use(
-  new GoogleStrategy(
-    {
-      clientID: env.GOOGLE_CLIENT_ID!,
-      clientSecret: env.GOOGLE_CLIENT_SECRET!,
-      callbackURL: env.GOOGLE_CALLBACK_URL ?? `http://localhost:${env.PORT}/api/v1/auth/google/callback`,
-    },
-    async (_accessToken, _refreshToken, profile: Profile, done) => {
-      try {
-        const email = profile.emails?.[0]?.value;
-        const name = profile.displayName ?? profile.emails?.[0]?.value ?? 'Google User';
-        if (!email) return done(new Error('No email from Google'), false);
+const isGoogleOAuthConfigured = Boolean(env.GOOGLE_CLIENT_ID && env.GOOGLE_CLIENT_SECRET);
 
-        const result = await upsertGoogleUser({ googleId: profile.id, email, name });
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        done(null, result as any);
-      } catch (err) {
-        done(err as Error, false);
-      }
-    },
-  ),
-);
+if (isGoogleOAuthConfigured) {
+  passport.use(
+    new GoogleStrategy(
+      {
+        clientID: env.GOOGLE_CLIENT_ID!,
+        clientSecret: env.GOOGLE_CLIENT_SECRET!,
+        callbackURL: env.GOOGLE_CALLBACK_URL ?? `http://localhost:${env.PORT}/api/v1/auth/google/callback`,
+      },
+      async (_accessToken, _refreshToken, profile: Profile, done) => {
+        try {
+          const email = profile.emails?.[0]?.value;
+          const name = profile.displayName ?? profile.emails?.[0]?.value ?? 'Google User';
+          if (!email) return done(new Error('No email from Google'), false);
+
+          const result = await upsertGoogleUser({ googleId: profile.id, email, name });
+          // eslint-disable-next-line @typescript-eslint/no-explicit-any
+          done(null, result as any);
+        } catch (err) {
+          done(err as Error, false);
+        }
+      },
+    ),
+  );
+} else {
+  logger.warn('Google OAuth strategy skipped (GOOGLE_CLIENT_ID/GOOGLE_CLIENT_SECRET not set)');
+}
 
 // ─────────────────────────────────────────────────────────────
 // POST /auth/register
@@ -290,8 +296,20 @@ router.post('/consent', authenticate, async (req: Request, res: Response, next: 
 // GET /auth/google  — initiate Google OAuth
 // ─────────────────────────────────────────────────────────────
 
+const requireGoogleOAuth = (_req: Request, res: Response, next: NextFunction): void => {
+  if (!isGoogleOAuthConfigured) {
+    res.status(503).json({
+      success: false,
+      error: { code: 'OAUTH_NOT_CONFIGURED', message: 'Google OAuth is not configured on this server' },
+    });
+    return;
+  }
+  next();
+};
+
 router.get(
   '/google',
+  requireGoogleOAuth,
   passport.authenticate('google', { scope: ['profile', 'email'], session: false }),
 );
 
@@ -301,6 +319,7 @@ router.get(
 
 router.get(
   '/google/callback',
+  requireGoogleOAuth,
   passport.authenticate('google', { session: false, failureRedirect: '/auth/google/error' }),
   (req: Request, res: Response) => {
     const result = (req.user as unknown) as { accessToken: string; refreshToken: string };
