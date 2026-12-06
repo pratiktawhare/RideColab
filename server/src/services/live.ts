@@ -80,7 +80,12 @@ export async function flushLocationsToDB(tripId: string): Promise<void> {
     for (const loc of locs) {
       await query(
         `INSERT INTO live_locations (trip_id, user_id, location, bearing, speed_kmh, recorded_at)
-         VALUES ($1, $2, ST_SetSRID(ST_MakePoint($3, $4), 4326), $5, $6, to_timestamp($7 / 1000.0))`,
+         VALUES ($1, $2, ST_SetSRID(ST_MakePoint($3, $4), 4326), $5, $6, to_timestamp($7 / 1000.0))
+         ON CONFLICT (trip_id, user_id) DO UPDATE SET
+           location = EXCLUDED.location,
+           bearing = EXCLUDED.bearing,
+           speed_kmh = EXCLUDED.speed_kmh,
+           recorded_at = EXCLUDED.recorded_at`,
         [tripId, loc.userId, loc.lng, loc.lat, loc.bearing ?? null, loc.speed ?? null, loc.ts],
       );
     }

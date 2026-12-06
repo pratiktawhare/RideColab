@@ -1,5 +1,6 @@
 import { Router, Request, Response, NextFunction } from 'express';
 import { z } from 'zod';
+import rateLimit from 'express-rate-limit';
 import passport from 'passport';
 import { Strategy as GoogleStrategy, Profile } from 'passport-google-oauth20';
 import {
@@ -14,6 +15,45 @@ import { env } from '~/config/app';
 import { logger } from '~/utils/logger';
 
 const router = Router();
+
+// ─── Brute-force rate limiters ────────────────────────────────
+
+const loginRateLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000, // 15 minutes
+  limit: 5,
+  skipSuccessfulRequests: true,
+  standardHeaders: true,
+  legacyHeaders: false,
+  validate: false,
+  keyGenerator: (req) => {
+    const email = typeof (req.body as { email?: unknown })?.email === 'string'
+      ? (req.body as { email: string }).email.toLowerCase().trim()
+      : 'no-email';
+    return `login:${req.ip ?? 'local'}:${email}`;
+  },
+  message: {
+    success: false,
+    error: {
+      code: 'RATE_LIMITED',
+      message: 'Too many failed login attempts. Please try again in 15 minutes.',
+    },
+  },
+});
+
+const registerRateLimiter = rateLimit({
+  windowMs: 60 * 60 * 1000, // 1 hour
+  limit: 20,
+  standardHeaders: true,
+  legacyHeaders: false,
+  validate: false,
+  message: {
+    success: false,
+    error: {
+      code: 'RATE_LIMITED',
+      message: 'Too many registration attempts from this IP. Please try again later.',
+    },
+  },
+});
 
 // ─── Zod schemas ─────────────────────────────────────────────
 
@@ -86,7 +126,7 @@ passport.use(
  *       409:
  *         description: Email already registered
  */
-router.post('/register', async (req: Request, res: Response, next: NextFunction) => {
+router.post('/register', registerRateLimiter, async (req: Request, res: Response, next: NextFunction) => {
   try {
     const body = RegisterSchema.safeParse(req.body);
     if (!body.success) {
@@ -139,7 +179,7 @@ router.post('/register', async (req: Request, res: Response, next: NextFunction)
  *       401:
  *         description: Invalid credentials
  */
-router.post('/login', async (req: Request, res: Response, next: NextFunction) => {
+router.post('/login', loginRateLimiter, async (req: Request, res: Response, next: NextFunction) => {
   try {
     const body = LoginSchema.safeParse(req.body);
     if (!body.success) {

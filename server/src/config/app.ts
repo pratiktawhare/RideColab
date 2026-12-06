@@ -39,6 +39,8 @@ const envSchema = z.object({
   // External APIs (filled in later phases)
   ORS_API_KEY: z.string().optional(),
   SERVER_CHAT_SECRET: z.string().optional(),
+  MAINTENANCE_CRON_SECRET: z.string().optional(),
+  CONSENT_VERSION: z.string().default('2026-07-15'),
   EXPO_PUSH_ACCESS_TOKEN: z.string().optional(),
   GOOGLE_CLIENT_ID: z.string().optional(),
   GOOGLE_CLIENT_SECRET: z.string().optional(),

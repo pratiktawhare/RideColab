@@ -259,7 +259,7 @@ router.post('/', authenticate, async (req: Request, res: Response, next: NextFun
           stopovers, corridor_radius_m, instant_book, allow_enroute_pickup, max_two_in_back, prefs
         ) VALUES (
           $1,$2,$3,$4,$5,$6,$7,$8,
-          ST_GeogFromText($9),$10,$11,
+          ST_SimplifyPreserveTopology(ST_GeomFromText($9, 4326), 0.0001)::geography,$10,$11,
           $12,$13,$13,
           $14,$15,$16,$17,$18,
           'open',$19,$20,$21,$22,$23,
@@ -321,7 +321,7 @@ router.post('/', authenticate, async (req: Request, res: Response, next: NextFun
             stopovers, corridor_radius_m, instant_book, allow_enroute_pickup, max_two_in_back, prefs, return_trip_id
           ) VALUES (
             $1,$2,$3,$4,$5,$6,$7,$8,
-            ST_GeogFromText($9),$10,$11,
+            ST_SimplifyPreserveTopology(ST_GeomFromText($9, 4326), 0.0001)::geography,$10,$11,
             $12,$13,$13,
             $14,$15,$16,$17,$18,
             'open',$19,$20,$21,$22,$23,

@@ -34,6 +34,7 @@ import adminRouter from '~/routes/admin';
 import commuterRouter from '~/routes/commuter';
 import poolsRouter from '~/routes/pools';
 import { resetWeeklyCounters, materialiseRecurringTrips } from '~/services/trips';
+import { runDailyStorageCleanup } from '~/services/maintenance';
 import { query } from '~/db/pool';
 import {
   updateLocation,
@@ -46,7 +47,7 @@ import {
 } from '~/services/live';
 
 const app = express();
-const httpServer = createServer(app);
+export const httpServer = createServer(app);
 
 // ─── Socket.io setup ─────────────────────────────────────────
 export const io = new SocketIOServer(httpServer, {
@@ -175,11 +176,38 @@ const tripFlushIntervals = new Map<string, ReturnType<typeof setInterval>>();
 io.on('connection', (socket) => {
   logger.info({ socketId: socket.id }, 'Socket connected');
 
-  // ── join_trip: authenticate + join room ─────────────────────
-  socket.on('join_trip', ({ tripId, token }: { tripId: string; token: string }) => {
+  // ── join_trip: authenticate + verify participant + join room ─
+  socket.on('join_trip', async ({ tripId, token }: { tripId: string; token: string }) => {
     try {
       const payload = jwt.verify(token, env.JWT_SECRET) as JwtPayload;
       const userId = payload.sub;
+
+      const uuidRe = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+      if (!tripId || !uuidRe.test(tripId)) {
+        socket.emit('join_trip_ack', { success: false, error: 'VALIDATION_ERROR' });
+        return;
+      }
+
+      const accessCheck = await query<{ allowed: boolean }>(
+        `SELECT (
+           t.rider_id = $2
+           OR EXISTS (
+             SELECT 1 FROM bookings b
+             WHERE b.trip_id = $1 AND b.passenger_id = $2
+               AND b.status IN ('accepted', 'started', 'completed')
+           )
+         ) AS allowed
+         FROM trips t
+         WHERE t.id = $1`,
+        [tripId, userId],
+      );
+
+      if (!accessCheck.rows[0]?.allowed) {
+        logger.warn({ socketId: socket.id, userId, tripId }, 'Socket join_trip rejected — not participant');
+        socket.emit('join_trip_ack', { success: false, error: 'AUTH_FORBIDDEN' });
+        return;
+      }
+
       socketUserMap.set(socket.id, userId);
 
       const room = `trip:${tripId}`;
@@ -219,7 +247,7 @@ io.on('connection', (socket) => {
       speed?: number;
     }) => {
       const userId = socketUserMap.get(socket.id);
-      if (!userId) return;
+      if (!userId || !tripId || !socket.rooms.has(`trip:${tripId}`)) return;
 
       try {
         await updateLocation(tripId, userId, lat, lng, bearing, speed);
@@ -303,6 +331,14 @@ if (env.NODE_ENV !== 'test') {
   cron.schedule('0 1 * * *', async () => {
     logger.info('cron: materialising recurring trips');
     await materialiseRecurringTrips(7);
+  });
+
+  // Run daily Neon storage cleanup at 03:00 UTC
+  cron.schedule('0 3 * * *', async () => {
+    logger.info('cron: running daily storage cleanup');
+    await runDailyStorageCleanup().catch((err) =>
+      logger.error({ err }, 'Daily storage cleanup cron failed'),
+    );
   });
 }
 

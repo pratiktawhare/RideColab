@@ -11,6 +11,7 @@
 // ─────────────────────────────────────────────────────────────
 import crypto from 'crypto';
 import { query } from '~/db/pool';
+import { cache } from '~/db/cache';
 import { env } from '~/config/app';
 import { logger } from '~/utils/logger';
 
@@ -557,6 +558,20 @@ export async function geocodeSearch(
   // v2 cache key guarantees stale pre-migration ORS rows are never served
   const cacheInput = `v2:${normalized.toLowerCase()}:${biasLat.toFixed(2)}:${biasLng.toFixed(2)}`;
   const hash = crypto.createHash('sha256').update(cacheInput).digest('hex');
+  const redisKey = `geo:${hash}`;
+
+  try {
+    const rawCached = await cache.get(redisKey);
+    if (rawCached) {
+      const parsed = JSON.parse(rawCached) as GeoResult[];
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        logger.debug({ q: normalized }, 'geocoding v2 redis cache hit');
+        return parsed.map((r) => ({ ...r, source: 'cache' as const }));
+      }
+    }
+  } catch (err) {
+    logger.warn({ err }, 'Redis geocoding cache read failed; falling back to DB');
+  }
 
   const cached = await query<{ results: GeoResult[] }>(
     `SELECT results FROM geocoding_cache
@@ -565,6 +580,7 @@ export async function geocodeSearch(
   );
   if (cached.rows.length > 0 && cached.rows[0]!.results.length > 0) {
     logger.debug({ q: normalized }, 'geocoding v2 cache hit');
+    void cache.set(redisKey, JSON.stringify(cached.rows[0]!.results), 86400).catch(() => {});
     return cached.rows[0]!.results;
   }
 
@@ -594,6 +610,7 @@ export async function geocodeSearch(
   const ranked = rankAndDeduplicate(combined, normalized.toLowerCase(), biasLat, biasLng);
 
   if (ranked.length > 0) {
+    void cache.set(redisKey, JSON.stringify(ranked), 86400).catch(() => {});
     await query(
       `INSERT INTO geocoding_cache (query_hash, query_text, results, expires_at)
        VALUES ($1, $2, $3, NOW() + INTERVAL '24 hours')

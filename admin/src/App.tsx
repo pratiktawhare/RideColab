@@ -212,7 +212,12 @@ export function App() {
         {error && <div className="alert-error">{error}</div>}
 
         {tab === 'overview' && (
-          <DashboardPanel stats={stats} auditLog={auditLog} onNavigate={(t) => setTab(t)} />
+          <DashboardPanel
+            stats={stats}
+            auditLog={auditLog}
+            onNavigate={(t) => setTab(t)}
+            onRefresh={() => void loadAll()}
+          />
         )}
         {tab === 'sos' && <SosPanel items={sosItems} onRefresh={() => void loadAll()} />}
         {tab === 'reports' && <ReportsPanel items={reports} onRefresh={() => void loadAll()} />}

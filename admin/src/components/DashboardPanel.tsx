@@ -1,17 +1,40 @@
+import { useState } from 'react';
+import { adminApi } from '../api';
 import type { AdminStats, AuditLogRow } from '../api';
 
 export function DashboardPanel({
   stats,
   auditLog,
   onNavigate,
+  onRefresh,
 }: {
   stats: AdminStats | null;
   auditLog: AuditLogRow[];
   onNavigate: (tab: 'sos' | 'reports' | 'communities' | 'users') => void;
+  onRefresh: () => void;
 }) {
+  const [cleaning, setCleaning] = useState(false);
+  const [cleanupMsg, setCleanupMsg] = useState<string | null>(null);
+
   if (!stats) {
     return <div className="panel-card">Loading telemetry…</div>;
   }
+
+  const handleCleanup = async () => {
+    setCleaning(true);
+    setCleanupMsg(null);
+    try {
+      const res = await adminApi.runCleanup();
+      setCleanupMsg(
+        `Cleaned ${res.total_deleted} stale rows (${res.live_locations_deleted} live GPS, ${res.route_cache_deleted} routes, ${res.geocoding_cache_deleted} geocodes, ${res.refresh_tokens_deleted} tokens).`,
+      );
+      onRefresh();
+    } catch (err) {
+      setCleanupMsg(err instanceof Error ? err.message : 'Storage cleanup failed');
+    } finally {
+      setCleaning(false);
+    }
+  };
 
   const maxTrips = Math.max(1, ...stats.daily_trips.map((d) => d.trips));
   const dbPct = Math.min(100, Math.round((stats.telemetry.db_size_mb / 500) * 100));
@@ -101,6 +124,20 @@ export function DashboardPanel({
             <div className="telemetry-row">
               <span>Active Ephemeral Live GPS Points</span>
               <strong>{stats.telemetry.live_locations_count}</strong>
+            </div>
+            <div style={{ marginTop: 12 }}>
+              <button
+                className="btn btn-secondary btn-sm"
+                onClick={() => void handleCleanup()}
+                disabled={cleaning}
+              >
+                {cleaning ? 'Cleaning stale rows…' : '🧹 Run Storage Cleanup'}
+              </button>
+              {cleanupMsg && (
+                <div className="muted small" style={{ marginTop: 6 }}>
+                  {cleanupMsg}
+                </div>
+              )}
             </div>
           </div>
         </div>

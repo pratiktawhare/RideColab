@@ -1,24 +1,54 @@
-// Account screen — dark mode toggle, language, sign out
-import React from 'react';
-import { View, Text, Switch, TouchableOpacity, StyleSheet, ScrollView, Alert } from 'react-native';
+// Account screen — dark mode toggle, language selector, privacy/DPDP, sign out
+import React, { useState } from 'react';
+import {
+  View,
+  Text,
+  Switch,
+  TouchableOpacity,
+  StyleSheet,
+  ScrollView,
+  Alert,
+  Modal,
+} from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
 import { useThemeStore } from '@/store/themeStore';
 import { useAuthStore } from '@/store/authStore';
-import { authApi } from '@/services/api';
+import { authApi, userApi } from '@/services/api';
+import { useTranslation, setAppLanguage, SupportedLanguage } from '@/i18n';
 import Constants from 'expo-constants';
+
+const LANGUAGE_LABELS: Record<SupportedLanguage, string> = {
+  en: 'English',
+  hi: 'हिन्दी (Hindi)',
+  mr: 'मराठी (Marathi)',
+};
 
 export default function AccountScreen() {
   const router = useRouter();
+  const { t, i18n } = useTranslation();
   const { theme, scheme, toggle } = useThemeStore();
-  const { user, logout } = useAuthStore();
+  const { user, setUser, logout } = useAuthStore();
   const c = theme.colors;
+  const [langModalOpen, setLangModalOpen] = useState(false);
+
+  const currentLang: SupportedLanguage =
+    i18n.language === 'hi' || i18n.language === 'mr' ? i18n.language : 'en';
+
+  const handleSelectLanguage = async (lang: SupportedLanguage) => {
+    setLangModalOpen(false);
+    await setAppLanguage(lang);
+    if (user) {
+      setUser({ ...user, language: lang });
+      userApi.updateSettings({ language: lang }).catch(() => {});
+    }
+  };
 
   const handleSignOut = async () => {
-    Alert.alert('Sign out', 'Are you sure?', [
-      { text: 'Cancel', style: 'cancel' },
+    Alert.alert(t('account.signOut'), t('account.signOutConfirm'), [
+      { text: t('common.cancel'), style: 'cancel' },
       {
-        text: 'Sign out',
+        text: t('account.signOut'),
         style: 'destructive',
         onPress: async () => {
           try { await authApi.logout(); } catch { /* ignore */ }
@@ -38,7 +68,7 @@ export default function AccountScreen() {
   return (
     <SafeAreaView style={[styles.root, { backgroundColor: c.background }]} edges={['top']}>
       <ScrollView contentContainerStyle={styles.scroll}>
-        <Text style={[styles.title, { color: c.text }]}>Account</Text>
+        <Text style={[styles.title, { color: c.text }]}>{t('account.title')}</Text>
 
         {/* Profile card */}
         <View style={[styles.card, { backgroundColor: c.surface, borderColor: c.border }]}>
@@ -49,7 +79,9 @@ export default function AccountScreen() {
             <Text style={[styles.profileName, { color: c.text }]}>{user?.name ?? '—'}</Text>
             <Text style={[styles.profileEmail, { color: c.textSecondary }]}>{user?.email ?? '—'}</Text>
             <View style={[styles.trustBadge, { backgroundColor: c.accentMuted }]}>
-              <Text style={[styles.trustText, { color: c.accent }]}>⭐ Trust score: {user?.trust_score ?? 50}</Text>
+              <Text style={[styles.trustText, { color: c.accent }]}>
+                ⭐ {t('account.trustScore')}: {user?.trust_score ?? 50}
+              </Text>
             </View>
           </View>
         </View>
@@ -57,37 +89,80 @@ export default function AccountScreen() {
         {/* Settings */}
         <View style={[styles.section, { backgroundColor: c.surface, borderColor: c.border }]}>
           <Row
-            label="🌙 Dark mode"
-            right={<Switch value={scheme === 'dark'} onValueChange={toggle} trackColor={{ true: c.accent }} />}
+            label={t('account.darkMode')}
+            right={
+              <Switch
+                value={scheme === 'dark'}
+                onValueChange={toggle}
+                trackColor={{ true: c.accent }}
+                accessibilityLabel={t('account.darkMode')}
+              />
+            }
           />
-          <Row
-            label="🌐 Language"
-            right={<Text style={[styles.rowValue, { color: c.textSecondary }]}>English</Text>}
-          />
-          <TouchableOpacity onPress={() => router.push('/saved-places' as any)}>
+          <TouchableOpacity
+            onPress={() => setLangModalOpen(true)}
+            accessibilityRole="button"
+            accessibilityLabel={t('account.language')}
+          >
             <Row
-              label="⭐ Saved Places & Schedules"
-              right={<Text style={[styles.rowValue, { color: c.accent }]}>Manage →</Text>}
+              label={t('account.language')}
+              right={
+                <Text style={[styles.rowValue, { color: c.accent }]}>
+                  {LANGUAGE_LABELS[currentLang]}
+                </Text>
+              }
             />
           </TouchableOpacity>
-          <TouchableOpacity onPress={() => router.push('/pools' as any)}>
+          <TouchableOpacity
+            // eslint-disable-next-line @typescript-eslint/no-explicit-any
+            onPress={() => router.push('/saved-places' as any)}
+            accessibilityRole="button"
+            accessibilityLabel={t('account.savedPlaces')}
+          >
             <Row
-              label="🚘 Buddy Carpool Pools"
-              right={<Text style={[styles.rowValue, { color: c.accent }]}>Open →</Text>}
+              label={t('account.savedPlaces')}
+              right={<Text style={[styles.rowValue, { color: c.accent }]}>{t('common.manage')}</Text>}
             />
           </TouchableOpacity>
-          <TouchableOpacity onPress={() => router.push('/my-vehicles' as any)}>
+          <TouchableOpacity
+            // eslint-disable-next-line @typescript-eslint/no-explicit-any
+            onPress={() => router.push('/pools' as any)}
+            accessibilityRole="button"
+            accessibilityLabel={t('account.pools')}
+          >
             <Row
-              label="🚗 My Vehicles"
-              right={<Text style={[styles.rowValue, { color: c.accent }]}>Manage →</Text>}
+              label={t('account.pools')}
+              right={<Text style={[styles.rowValue, { color: c.accent }]}>{t('common.open')}</Text>}
+            />
+          </TouchableOpacity>
+          <TouchableOpacity
+            // eslint-disable-next-line @typescript-eslint/no-explicit-any
+            onPress={() => router.push('/my-vehicles' as any)}
+            accessibilityRole="button"
+            accessibilityLabel={t('account.myVehicles')}
+          >
+            <Row
+              label={t('account.myVehicles')}
+              right={<Text style={[styles.rowValue, { color: c.accent }]}>{t('common.manage')}</Text>}
+            />
+          </TouchableOpacity>
+          <TouchableOpacity
+            // eslint-disable-next-line @typescript-eslint/no-explicit-any
+            onPress={() => router.push('/privacy' as any)}
+            accessibilityRole="button"
+            accessibilityLabel={t('privacy.rowLabel')}
+          >
+            <Row
+              label={t('privacy.rowLabel')}
+              right={<Text style={[styles.rowValue, { color: c.accent }]}>{t('common.open')}</Text>}
             />
           </TouchableOpacity>
           <Row
-            label="🆘 Emergency contacts"
-            right={<Text style={[styles.rowValue, { color: c.accent }]}>Manage →</Text>}
+            label={t('account.emergencyContacts')}
+            right={<Text style={[styles.rowValue, { color: c.textMuted }]}>{t('common.manage')}</Text>}
           />
           <Row
-            label="📋 Version"
+            label={t('account.version')}
             right={
               <Text style={[styles.rowValue, { color: c.textMuted }]}>
                 {Constants.expoConfig?.version ?? '1.0.0'}
@@ -95,22 +170,72 @@ export default function AccountScreen() {
             }
           />
           <Row
-            label="⚖️ Legal note"
-            right={<Text style={[styles.rowValue, { color: c.textMuted }]}>Not a taxi service</Text>}
+            label={t('account.legal')}
+            right={<Text style={[styles.rowValue, { color: c.textMuted }]}>{t('account.legalShort')}</Text>}
           />
         </View>
 
         <TouchableOpacity
           style={[styles.signOutBtn, { backgroundColor: c.dangerBg, borderColor: c.danger }]}
           onPress={handleSignOut}
+          accessibilityRole="button"
+          accessibilityLabel={t('account.signOut')}
         >
-          <Text style={[styles.signOutText, { color: c.danger }]}>Sign out</Text>
+          <Text style={[styles.signOutText, { color: c.danger }]}>{t('account.signOut')}</Text>
         </TouchableOpacity>
 
         <Text style={[styles.disclaimer, { color: c.textMuted }]}>
-          Not a taxi service. No commission. Student project.{'\n'}DPDP Act 2023 compliant.
+          {t('auth.disclaimer')}{'\n'}DPDP Act 2023 compliant.
         </Text>
       </ScrollView>
+
+      {/* Language Picker Modal */}
+      <Modal
+        visible={langModalOpen}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setLangModalOpen(false)}
+      >
+        <View style={styles.modalBackdrop}>
+          <View style={[styles.modalCard, { backgroundColor: c.surface, borderColor: c.border }]}>
+            <Text style={[styles.modalTitle, { color: c.text }]}>
+              {t('account.selectLanguage')}
+            </Text>
+            {(['en', 'hi', 'mr'] as SupportedLanguage[]).map((code) => {
+              const selected = currentLang === code;
+              return (
+                <TouchableOpacity
+                  key={code}
+                  style={[
+                    styles.langOption,
+                    {
+                      borderColor: selected ? c.accent : c.border,
+                      backgroundColor: selected ? c.accentMuted : c.background,
+                    },
+                  ]}
+                  onPress={() => void handleSelectLanguage(code)}
+                  accessibilityRole="radio"
+                  accessibilityState={{ selected }}
+                >
+                  <Text style={[styles.langText, { color: c.text }]}>
+                    {LANGUAGE_LABELS[code]}
+                  </Text>
+                  {selected && <Text style={{ color: c.accent, fontWeight: '800' }}>✓</Text>}
+                </TouchableOpacity>
+              );
+            })}
+            <TouchableOpacity
+              style={styles.modalCancel}
+              onPress={() => setLangModalOpen(false)}
+              accessibilityRole="button"
+            >
+              <Text style={{ color: c.textSecondary, fontWeight: '600' }}>
+                {t('common.cancel')}
+              </Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      </Modal>
     </SafeAreaView>
   );
 }
@@ -130,8 +255,26 @@ const styles = StyleSheet.create({
   section: { borderRadius: 20, borderWidth: 1, overflow: 'hidden' },
   row: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 16, paddingVertical: 14, borderBottomWidth: 1 },
   rowLabel: { fontSize: 15 },
-  rowValue: { fontSize: 14 },
+  rowValue: { fontSize: 14, fontWeight: '600' },
   signOutBtn: { borderRadius: 16, borderWidth: 1, paddingVertical: 16, alignItems: 'center' },
   signOutText: { fontSize: 16, fontWeight: '700' },
   disclaimer: { fontSize: 12, textAlign: 'center', lineHeight: 18 },
+  modalBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(0,0,0,0.5)',
+    justifyContent: 'center',
+    padding: 24,
+  },
+  modalCard: { borderRadius: 20, padding: 20, borderWidth: 1, gap: 12 },
+  modalTitle: { fontSize: 18, fontWeight: '800', marginBottom: 4 },
+  langOption: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    padding: 14,
+    borderRadius: 12,
+    borderWidth: 1.5,
+  },
+  langText: { fontSize: 15, fontWeight: '600' },
+  modalCancel: { alignItems: 'center', paddingVertical: 10 },
 });

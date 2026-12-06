@@ -117,6 +117,87 @@ router.patch('/me', authenticate, async (req: Request, res: Response, next: Next
 });
 
 // ─────────────────────────────────────────────────────────────
+// GET /users/me/export — DPDP Act 2023 full data export
+// ─────────────────────────────────────────────────────────────
+router.get('/me/export', authenticate, async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const userId = req.user!.sub;
+    const [
+      userRes,
+      contactsRes,
+      declRes,
+      vehiclesRes,
+      savedPlacesRes,
+      schedulesRes,
+      tripsRes,
+      bookingsRes,
+      ratingsRes,
+      communitiesRes,
+      poolsRes,
+      badgesRes,
+    ] = await Promise.all([
+      query(
+        `SELECT id, email, name, gender, upi_id, language, mode, role, consent_given_at,
+                consent_version, weekly_trips_used, is_active, created_at
+         FROM users WHERE id = $1 AND is_anonymised = FALSE`,
+        [userId],
+      ),
+      query(`SELECT id, name, phone, relation, created_at FROM emergency_contacts WHERE user_id = $1`, [userId]),
+      query(`SELECT has_valid_licence, has_insurance, declared_at FROM user_declarations WHERE user_id = $1`, [userId]),
+      query(
+        `SELECT v.id, v.plate_number, v.color, v.seats_offered, v.verification_status, v.created_at,
+                vc.make, vc.model, vc.type, vc.fuel_type
+         FROM vehicles v JOIN vehicle_catalog vc ON vc.id = v.catalog_id WHERE v.user_id = $1`,
+        [userId],
+      ),
+      query(`SELECT id, label, place_type, address_label, lat, lng, created_at FROM user_saved_places WHERE user_id = $1`, [userId]),
+      query(`SELECT id, label, role, origin_label, dest_label, depart_time, days_of_week, created_at FROM commute_schedules WHERE user_id = $1`, [userId]),
+      query(`SELECT id, origin_label, dest_label, depart_at, seats_total, fare_set, status, created_at FROM trips WHERE rider_id = $1`, [userId]),
+      query(`SELECT id, trip_id, status, seats_booked, fare_share, pickup_label, dropoff_label, created_at FROM bookings WHERE passenger_id = $1`, [userId]),
+      query(`SELECT id, booking_id, rating, tags, comment, created_at FROM reviews WHERE reviewer_id = $1`, [userId]),
+      query(
+        `SELECT c.id, c.name, cm.role, cm.is_verified_member, cm.joined_at
+         FROM community_members cm JOIN communities c ON c.id = cm.community_id WHERE cm.user_id = $1`,
+        [userId],
+      ),
+      query(
+        `SELECT p.id, p.name, pm.role, pm.joined_at
+         FROM carpool_pool_members pm JOIN carpool_pools p ON p.id = pm.pool_id WHERE pm.user_id = $1`,
+        [userId],
+      ),
+      query(`SELECT badge_key, earned_at FROM user_badges WHERE user_id = $1`, [userId]),
+    ]);
+
+    if (!userRes.rows[0]) {
+      res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'User not found' } });
+      return;
+    }
+
+    res.json({
+      success: true,
+      data: {
+        exported_at: new Date().toISOString(),
+        policy: 'India DPDP Act 2023',
+        profile: userRes.rows[0],
+        emergency_contacts: contactsRes.rows,
+        declarations: declRes.rows[0] ?? null,
+        vehicles: vehiclesRes.rows,
+        saved_places: savedPlacesRes.rows,
+        commute_schedules: schedulesRes.rows,
+        trips_offered: tripsRes.rows,
+        bookings_taken: bookingsRes.rows,
+        reviews_written: ratingsRes.rows,
+        communities: communitiesRes.rows,
+        carpool_pools: poolsRes.rows,
+        badges: badgesRes.rows,
+      },
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// ─────────────────────────────────────────────────────────────
 // DELETE /users/me  — DPDP anonymise
 // ─────────────────────────────────────────────────────────────
 
@@ -142,6 +223,10 @@ router.delete('/me', authenticate, async (req: Request, res: Response, next: Nex
       );
       await client.query('UPDATE refresh_tokens SET revoked = true WHERE user_id = $1', [req.user!.sub]);
       await client.query('DELETE FROM emergency_contacts WHERE user_id = $1', [req.user!.sub]);
+      await client.query('DELETE FROM user_saved_places WHERE user_id = $1', [req.user!.sub]);
+      await client.query('DELETE FROM commute_schedules WHERE user_id = $1', [req.user!.sub]);
+      await client.query('DELETE FROM ride_alerts WHERE user_id = $1', [req.user!.sub]);
+      await client.query('DELETE FROM user_notifications WHERE user_id = $1', [req.user!.sub]);
     });
     logger.info({ userId: req.user!.sub }, 'User account anonymised (DPDP)');
     res.json({ success: true, data: { message: 'Account deleted' } });

@@ -111,6 +111,13 @@ export const userApi = {
     request<import('@/store/authStore').AuthUser>('/users/me', { method: 'PATCH', body: JSON.stringify(data) }),
   switchMode: (mode: 'rider' | 'passenger') =>
     request<{ mode: string }>('/users/me/settings', { method: 'PATCH', body: JSON.stringify({ mode }) }),
+  updateSettings: (data: { mode?: 'rider' | 'passenger'; language?: 'en' | 'hi' | 'mr'; dark_mode?: boolean }) =>
+    request<{ mode: string; language?: string; dark_mode?: boolean }>('/users/me/settings', {
+      method: 'PATCH',
+      body: JSON.stringify(data),
+    }),
+  exportData: () => request<Record<string, unknown>>('/users/me/export'),
+  deleteAccount: () => request<{ deleted: boolean }>('/users/me', { method: 'DELETE' }),
 };
 
 // ─── Catalog & Vehicles endpoints ─────────────────────────────

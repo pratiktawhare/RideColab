@@ -1,12 +1,54 @@
 import { Router, Request, Response, NextFunction } from 'express';
+import crypto from 'crypto';
 import { z } from 'zod';
 import { authenticate, requireAdmin } from '~/middleware/authenticate';
 import { query } from '~/db/pool';
+import { env } from '~/config/app';
 import { generateInviteCode } from '~/services/communities';
 import { createInAppNotification } from '~/services/notifications';
+import { runDailyStorageCleanup } from '~/services/maintenance';
 import { logger } from '~/utils/logger';
 
 const router = Router();
+
+// ── POST /admin/maintenance/cleanup (Admin JWT OR x-cron-secret) ──
+router.post('/maintenance/cleanup', async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const providedSecret = req.header('x-cron-secret') ?? '';
+    const configuredSecret = env.MAINTENANCE_CRON_SECRET ?? '';
+    const hasValidCronSecret =
+      configuredSecret.length >= 16 &&
+      providedSecret.length === configuredSecret.length &&
+      crypto.timingSafeEqual(Buffer.from(providedSecret), Buffer.from(configuredSecret));
+
+    if (!hasValidCronSecret) {
+      await new Promise<void>((resolve, reject) => {
+        authenticate(req, res, (err?: unknown) => (err ? reject(err) : resolve()));
+      });
+      await new Promise<void>((resolve, reject) => {
+        requireAdmin(req, res, (err?: unknown) => (err ? reject(err) : resolve()));
+      });
+    }
+
+    const summary = await runDailyStorageCleanup();
+
+    if (req.user?.sub) {
+      await logAdminAction(
+        req.user.sub,
+        'MAINTENANCE_CLEANUP',
+        'system',
+        'storage_cleanup',
+        null,
+        summary,
+      );
+    }
+
+    res.json({ success: true, data: summary });
+  } catch (err) {
+    next(err);
+  }
+});
+
 router.use(authenticate, requireAdmin);
 
 async function logAdminAction(

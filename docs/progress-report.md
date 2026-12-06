@@ -731,7 +731,35 @@ Tests: 9 passed, 9 total
 ---
 
 ### Phase 14 Report
-**Status**: ⏳ Not started
+**Status**: ✅ Complete — 2026-12-06
+
+#### What Was Built:
+- **Database Migration (`server/src/db/migrations/012_phase14_hardening.sql`)**:
+  - Purged stale/completed `live_locations`, deduplicated `(trip_id, user_id)`, added unique index `uq_live_locations_trip_user`, added `route_cache.last_used_at`, and added `users.consent_version`.
+- **Storage Hygiene, Polyline Simplification & Redis Caching (`server/`)**:
+  - `server/src/services/maintenance.ts`: `runDailyStorageCleanup()` purges stale `live_locations`, expired/revoked `refresh_tokens`, expired `geocoding_cache`, 60-day unused `route_cache`, expired `ride_alerts`, 30-day old read `user_notifications`, and 7-day past `community_rides_needed`, returning per-table counts and `total_deleted`.
+  - `server/src/routes/admin.ts`: Added `POST /api/v1/admin/maintenance/cleanup` accepting either Admin JWT or `x-cron-secret` matching `MAINTENANCE_CRON_SECRET`.
+  - `server/src/index.ts`: Scheduled nightly `runDailyStorageCleanup()` cron (`0 3 * * *`).
+  - `server/src/services/live.ts`: Switched `flushLocationsToDB` to 1-row-per-user-per-trip `ON CONFLICT (trip_id, user_id) DO UPDATE`.
+  - `server/src/routes/trips.ts`: Applied `ST_SimplifyPreserveTopology(..., 0.0001)` on outbound & return trip routes; `server/src/services/routing.ts` updates `last_used_at` on hit/upsert.
+  - `server/src/services/geocoding.ts`: Reads/writes Upstash/in-memory `cache` (`geo:<hash>`, 24h TTL) ahead of Postgres `geocoding_cache`.
+- **Security Hardening (`server/`)**:
+  - `server/src/routes/auth.ts`: Added per-route `express-rate-limit` brute-force protection on `POST /auth/login` (`5` failed attempts / 15 min per IP + normalized email; `6th` returns `429 RATE_LIMITED`) and `POST /auth/register` (`20` / hour).
+  - `server/src/index.ts`: Hardened Socket.io `join_trip` to verify PostgreSQL rider or accepted/started/completed passenger ownership before room admission (`AUTH_FORBIDDEN` for non-participants) and verified room membership in `location_update`.
+- **DPDP Act 2023 Compliance, Resilience & Accessibility (`server/`, `client/`, `admin/`, `docs/`)**:
+  - `server/src/routes/users.ts`: Added `GET /api/v1/users/me/export` (full JSON portability export excluding password/token hashes) and extended `DELETE /api/v1/users/me` cleanup across saved places, commute schedules, ride alerts, and notifications.
+  - `client/components/ErrorBoundary.tsx` & `client/app/_layout.tsx`: Root React `ErrorBoundary` with crash recovery and persisted language hydration.
+  - `client/app/privacy.tsx`, `client/services/api.ts`, & `client/app/(tabs)/account.tsx`: Added Privacy, Data & Legal screen (`Export My Data` via native `Share`, `Delete Account` confirmation), working `en` / `hi` / `mr` language selector modal, expanded full `en` / `hi` / `mr` translations in `client/i18n/index.ts`, and `accessibilityLabel` / `accessibilityRole` attributes.
+  - `admin/src/components/DashboardPanel.tsx` & `admin/src/api.ts`: Added `"🧹 Run Storage Cleanup"` button in the Free-Tier Telemetry card.
+  - `docs/legal-note.md`: Updated Aggregator Rules 2026 and DPDP Act 2023 verification checklist.
+
+#### Verification Results:
+- `npm --prefix server run db:migrate` → `012_phase14_hardening.sql` applied cleanly.
+- `npx --prefix server tsc -p server/tsconfig.json --noEmit` → 0 errors.
+- `npx --prefix client tsc -p client/tsconfig.json --ignoreDeprecations 6.0 --noEmit` → 0 errors.
+- `npm --prefix admin run build` → `tsc -b && vite build` succeeded cleanly.
+- `npm --prefix server test -- tests/phase14.test.ts tests/auth.test.ts tests/phase9.test.ts` → **3 passed suites (`tests/phase14.test.ts`, `tests/auth.test.ts`, `tests/phase9.test.ts`), 56 passed tests, 0 failed**.
+- `npm audit --omit=dev --audit-level=high` & `npm --prefix client audit --omit=dev --audit-level=high` → audited transitive dependency advisories logged (10 in root lockfile, 16 in client lockfile; no Playwright suite installed in `admin/`).
 
 ---
 

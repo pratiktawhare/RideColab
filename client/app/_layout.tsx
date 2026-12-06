@@ -13,9 +13,10 @@ import { useThemeStore, hydrateTheme } from '@/store/themeStore';
 import { useOfflineStore } from '@/store/offlineStore';
 import { ColdStartScreen } from '@/components/ColdStartScreen';
 import { OfflineBanner } from '@/components/OfflineBanner';
+import { ErrorBoundary } from '@/components/ErrorBoundary';
 import { healthApi } from '@/services/api';
 import { registerForPushNotifications } from '@/services/notifications';
-import '@/i18n'; // initialise i18n
+import i18n, { hydrateLanguage } from '@/i18n'; // initialise i18n
 
 // Ignore known MapLibre Native tag resolver asynchronous race condition on unmount
 LogBox.ignoreLogs([
@@ -54,6 +55,9 @@ function AuthGate() {
     }
 
     if (user) {
+      if (user.language === 'en' || user.language === 'hi' || user.language === 'mr') {
+        void i18n.changeLanguage(user.language);
+      }
       registerForPushNotifications().catch(() => {});
     }
   }, [user, isHydrated, segments]);
@@ -77,7 +81,12 @@ export default function RootLayout() {
         if (!resolved) setColdStart(true);
       }, 3000);
 
-      await Promise.all([hydrate(), hydrateTheme(), useOfflineStore.getState().hydrate()]);
+      await Promise.all([
+        hydrate(),
+        hydrateTheme(),
+        hydrateLanguage(),
+        useOfflineStore.getState().hydrate(),
+      ]);
       resolved = true;
       clearTimeout(coldTimer);
       setColdStart(false);
@@ -105,24 +114,27 @@ export default function RootLayout() {
   }
 
   return (
-    <GestureHandlerRootView style={{ flex: 1 }}>
-      <QueryClientProvider client={queryClient}>
-        <StatusBar style={scheme === 'dark' ? 'light' : 'dark'} />
-        <OfflineBanner />
-        <AuthGate />
-        <Stack screenOptions={{ headerShown: false }}>
-          <Stack.Screen name="(tabs)" />
-          <Stack.Screen name="login" options={{ animation: 'fade' }} />
-          <Stack.Screen name="register" options={{ animation: 'slide_from_right' }} />
-          <Stack.Screen name="ride-detail" options={{ animation: 'slide_from_right' }} />
-          <Stack.Screen name="trip-detail" options={{ animation: 'slide_from_right' }} />
-          <Stack.Screen name="booking-detail" options={{ animation: 'slide_from_right' }} />
-          <Stack.Screen name="notifications" options={{ animation: 'slide_from_right' }} />
-          <Stack.Screen name="saved-places" options={{ animation: 'slide_from_right' }} />
-          <Stack.Screen name="pools" options={{ animation: 'slide_from_right' }} />
-          <Stack.Screen name="live-ride" options={{ animation: 'slide_from_bottom', gestureEnabled: false }} />
-        </Stack>
-      </QueryClientProvider>
-    </GestureHandlerRootView>
+    <ErrorBoundary>
+      <GestureHandlerRootView style={{ flex: 1 }}>
+        <QueryClientProvider client={queryClient}>
+          <StatusBar style={scheme === 'dark' ? 'light' : 'dark'} />
+          <OfflineBanner />
+          <AuthGate />
+          <Stack screenOptions={{ headerShown: false }}>
+            <Stack.Screen name="(tabs)" />
+            <Stack.Screen name="login" options={{ animation: 'fade' }} />
+            <Stack.Screen name="register" options={{ animation: 'slide_from_right' }} />
+            <Stack.Screen name="ride-detail" options={{ animation: 'slide_from_right' }} />
+            <Stack.Screen name="trip-detail" options={{ animation: 'slide_from_right' }} />
+            <Stack.Screen name="booking-detail" options={{ animation: 'slide_from_right' }} />
+            <Stack.Screen name="notifications" options={{ animation: 'slide_from_right' }} />
+            <Stack.Screen name="saved-places" options={{ animation: 'slide_from_right' }} />
+            <Stack.Screen name="pools" options={{ animation: 'slide_from_right' }} />
+            <Stack.Screen name="privacy" options={{ animation: 'slide_from_right' }} />
+            <Stack.Screen name="live-ride" options={{ animation: 'slide_from_bottom', gestureEnabled: false }} />
+          </Stack>
+        </QueryClientProvider>
+      </GestureHandlerRootView>
+    </ErrorBoundary>
   );
 }

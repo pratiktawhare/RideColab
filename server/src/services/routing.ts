@@ -215,6 +215,11 @@ export async function getRoute(
     if (cached.rows.length > 0) {
       logger.debug({ oLat, oLng, dLat, dLng }, 'route cache hit');
       const row = cached.rows[0]!;
+      void query(
+        `UPDATE route_cache SET last_used_at = NOW()
+         WHERE origin_lat = $1 AND origin_lng = $2 AND dest_lat = $3 AND dest_lng = $4`,
+        [oLat, oLng, dLat, dLng],
+      ).catch(() => {});
       return {
         distance_m: row.distance_m,
         duration_s: row.duration_s,
@@ -250,6 +255,7 @@ export async function getRoute(
          distance_m = $5,
          duration_s = $6,
          route      = ST_SetSRID(ST_GeomFromGeoJSON($7), 4326)::geography,
+         last_used_at = NOW(),
          created_at = NOW()`,
       [oLat, oLng, dLat, dLng, routeData.distance_m, routeData.duration_s, JSON.stringify(routeData.geojson)],
     );

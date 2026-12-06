@@ -235,4 +235,17 @@ export const adminApi = {
     }),
 
   getAuditLog: () => apiRequest<AuditLogRow[]>('/admin/audit-log'),
+
+  runCleanup: () =>
+    apiRequest<{
+      live_locations_deleted: number;
+      refresh_tokens_deleted: number;
+      geocoding_cache_deleted: number;
+      route_cache_deleted: number;
+      ride_alerts_deleted: number;
+      notifications_deleted: number;
+      rides_needed_deleted: number;
+      total_deleted: number;
+      ran_at: string;
+    }>('/admin/maintenance/cleanup', { method: 'POST' }),
 };

@@ -16,24 +16,25 @@ Key provisions relevant to RideColab (to be verified against the notified rules)
 - Insurance coverage for driver and passenger recommended.
 - Women-only pooling options mentioned.
 
-**RideColab implements the following guardrails** (marked "verify against notified rules"):
-- [ ] Configurable weekly trip counter per rider (default 14) — blocks posting beyond limit.
-- [ ] Fare cap strictly enforced server-side.
-- [ ] Insurance and licence self-declaration checkbox before posting.
-- [ ] Women-only filter option.
-- [ ] Consent screens and visible disclaimer.
-- [ ] Disclaimer: "Cost-sharing only. Not a taxi service. No commission."
+**RideColab implements the following guardrails** (verified against internal spec; external legal verification recommended before production launch):
+- [x] Configurable weekly trip counter per rider (`trip.weekly_limit` in `app_config`, default 14) — blocks posting beyond limit.
+- [x] Fare cap strictly enforced server-side (`fare_set <= fare_cap` on `POST /trips`, `PATCH /trips/:id`, and `POST /bookings`).
+- [ ] Insurance and licence self-declaration checkbox before posting (private-plate/vehicle declaration supported via `vehicles` and `user_declarations`; explicit pre-trip insurance checkbox deferred if required by counsel).
+- [x] Women-only filter option (`women_only` flag & gender check).
+- [x] Consent screens and visible disclaimer (`consent_given_at` + `consent_version` tracking, in-app `privacy.tsx` screen).
+- [x] Disclaimer: "Not a taxi service. No commission. Student project."
 
 ---
 
 ## India Digital Personal Data Protection (DPDP) Act 2023
 
 RideColab is designed with DPDP Act 2023 in mind:
-- Minimum necessary data collected.
-- Explicit consent obtained at sign-up (and re-obtained if consent text changes).
-- Live location stored only during an active trip; deleted afterwards.
-- Users can request account deletion at any time (`DELETE /api/v1/users/me`).
-- Data processing purposes disclosed in the in-app Privacy Policy.
+- [x] Minimum necessary data collected; zero financial/payment data handled (`cash-ack` only).
+- [x] Explicit consent obtained at sign-up with version tracking (`consent_given_at`, `consent_version`).
+- [x] Ephemeral `live_locations` (1 row per user/trip UPSERT) stored only during active trips, cleared on completion, and purged daily by `runDailyStorageCleanup()`.
+- [x] Right to Access / Portability: full personal JSON archive via `GET /api/v1/users/me/export` (and in-app Privacy screen).
+- [x] Right to Erasure: account deactivation/anonymization and cleanup of saved places, schedules, alerts, and notifications via `DELETE /api/v1/users/me`.
+- [x] Data processing purposes disclosed in the in-app Privacy & Legal screen (`client/app/privacy.tsx`).
 
 ---
 
