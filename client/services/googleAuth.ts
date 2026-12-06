@@ -25,9 +25,25 @@ export async function signInWithGoogle(): Promise<GoogleAuthResult | null> {
     return null;
   }
 
+  if (!env.GOOGLE_CLIENT_ID) {
+    Alert.alert(
+      'Google Sign-In unavailable',
+      'Missing Google Web Client ID in this app build. Please apply the latest OTA update.',
+    );
+    return null;
+  }
+
   try {
+    GoogleSignin.configure({
+      webClientId: env.GOOGLE_CLIENT_ID,
+    });
     await GoogleSignin.hasPlayServices({ showPlayServicesUpdateDialog: true });
-    // Clear previous cached Google account selection so the account picker always prompts
+    // Revoke + signOut forces Android Play Services to show the account picker again
+    try {
+      await GoogleSignin.revokeAccess();
+    } catch {
+      // Ignore if not previously authorized
+    }
     try {
       await GoogleSignin.signOut();
     } catch {
