@@ -10,6 +10,10 @@
     "preview": {
       "distribution": "internal",
       "channel": "preview",
+      "env": {
+        "EXPO_PUBLIC_API_URL": "https://ridecolab.onrender.com/api/v1",
+        "EXPO_PUBLIC_MAP_TILE_URL": "https://tiles.openfreemap.org/styles/liberty"
+      },
       "android": {
         "buildType": "apk"
       }
@@ -17,6 +21,10 @@
     "production": {
       "autoIncrement": true,
       "channel": "production",
+      "env": {
+        "EXPO_PUBLIC_API_URL": "https://ridecolab.onrender.com/api/v1",
+        "EXPO_PUBLIC_MAP_TILE_URL": "https://tiles.openfreemap.org/styles/liberty"
+      },
       "android": {
         "buildType": "apk"
       }

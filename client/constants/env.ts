@@ -18,7 +18,12 @@ const resolveApiUrl = (): string => {
   }
 
   // On native device (iOS / Android):
-  // 1. First preference: extract Metro bundler host IP dynamically (e.g. "192.168.102.240")
+  // 1. Always honour an explicit HTTPS production URL first
+  if (configuredUrl?.startsWith('https://')) {
+    return configuredUrl;
+  }
+
+  // 2. Otherwise prefer Metro bundler host IP dynamically for local dev
   const hostUri = Constants.expoConfig?.hostUri;
   if (hostUri) {
     const hostIp = hostUri.split(':')[0];
