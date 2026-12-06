@@ -3,7 +3,7 @@ services:
     name: ridecolab-api
     runtime: node
     plan: free
-    buildCommand: npm ci && npm --prefix server run build
+    buildCommand: npm ci --include=dev && npm --prefix server run build
     startCommand: npm --prefix server start
     healthCheckPath: /api/v1/health
     envVars:

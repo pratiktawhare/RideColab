@@ -13,7 +13,7 @@ Complete these 5 steps to go live from your local machine:
 
 ### 2. Backend API on Render (`render.com`)
 1. Create a **New Web Service** connected to your GitHub repo (or import [`render.yaml`](../render.yaml)).
-2. Leave **Root Directory** empty (workspace root) | Build: `npm ci && npm --prefix server run build` | Start: `npm --prefix server start` | Health path: `/api/v1/health`.
+2. Leave **Root Directory** empty (workspace root) | Build: `npm ci --include=dev && npm --prefix server run build` | Start: `npm --prefix server start` | Health path: `/api/v1/health`.
 3. Set secrets in Render Dashboard:
    - `DATABASE_URL` (Neon pooled PostgreSQL connection string)
    - `REDIS_URL`, `REDIS_TOKEN` (from Upstash)
