@@ -4,13 +4,14 @@
 import React, { useState } from 'react';
 import {
   View, Text, TextInput, TouchableOpacity, StyleSheet,
-  KeyboardAvoidingView, Platform, ScrollView, Alert,
+  KeyboardAvoidingView, Platform, ScrollView, Alert, Image,
 } from 'react-native';
 import { useRouter } from 'expo-router';
 import { AppButton } from '@/components/AppButton';
 import { useThemeStore } from '@/store/themeStore';
 import { useAuthStore } from '@/store/authStore';
 import { authApi } from '@/services/api';
+import { signInWithGoogle } from '@/services/googleAuth';
 
 export default function RegisterScreen() {
   const router = useRouter();
@@ -41,6 +42,19 @@ export default function RegisterScreen() {
     }
   };
 
+  const handleGoogleSignUp = async () => {
+    setLoading(true);
+    try {
+      const data = await signInWithGoogle();
+      if (data) {
+        setTokens(data.access_token, data.refresh_token);
+        setUser(data.user);
+      }
+    } finally {
+      setLoading(false);
+    }
+  };
+
   return (
     <KeyboardAvoidingView
       style={[styles.root, { backgroundColor: c.background }]}
@@ -48,9 +62,11 @@ export default function RegisterScreen() {
     >
       <ScrollView contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled">
         <View style={styles.header}>
-          <View style={[styles.logoWrap, { backgroundColor: c.accent }]}>
-            <Text style={styles.logoText}>RC</Text>
-          </View>
+          <Image
+            source={require('@/assets/icon.png')}
+            style={styles.logoImage}
+            accessibilityLabel="RideColab logo"
+          />
           <Text style={[styles.appName, { color: c.text }]}>Create Account</Text>
           <Text style={[styles.tagline, { color: c.textSecondary }]}>
             Join Pune's cost-sharing community
@@ -105,6 +121,29 @@ export default function RegisterScreen() {
           </Text>
 
           <AppButton label="Create Account" onPress={handleRegister} loading={loading} />
+
+          {/* Google Sign-Up / Sign-In (native SDK) */}
+          {Platform.OS !== 'web' && (
+            <>
+              <View style={styles.dividerRow}>
+                <View style={[styles.divider, { backgroundColor: c.border }]} />
+                <Text style={[styles.dividerText, { color: c.textMuted }]}>or</Text>
+                <View style={[styles.divider, { backgroundColor: c.border }]} />
+              </View>
+
+              <TouchableOpacity
+                style={[styles.googleBtn, { borderColor: c.border, backgroundColor: c.surface }]}
+                onPress={handleGoogleSignUp}
+                disabled={loading}
+                activeOpacity={0.75}
+                accessibilityRole="button"
+                accessibilityLabel="Continue with Google"
+              >
+                <Text style={styles.googleIcon}>G</Text>
+                <Text style={[styles.googleLabel, { color: c.text }]}>Continue with Google</Text>
+              </TouchableOpacity>
+            </>
+          )}
         </View>
 
         <View style={styles.footer}>
@@ -122,8 +161,7 @@ const styles = StyleSheet.create({
   root: { flex: 1 },
   scroll: { flexGrow: 1, padding: 24, justifyContent: 'center', gap: 24 },
   header: { alignItems: 'center', gap: 8 },
-  logoWrap: { width: 72, height: 72, borderRadius: 22, alignItems: 'center', justifyContent: 'center' },
-  logoText: { fontSize: 26, fontWeight: '800', color: '#FFFFFF' },
+  logoImage: { width: 76, height: 76, borderRadius: 20 },
   appName: { fontSize: 28, fontWeight: '800', letterSpacing: -0.5 },
   tagline: { fontSize: 14, textAlign: 'center' },
   card: { borderRadius: 20, padding: 24, borderWidth: 1, gap: 14 },
@@ -131,6 +169,21 @@ const styles = StyleSheet.create({
   label: { fontSize: 13, fontWeight: '500' },
   input: { height: 50, borderRadius: 12, borderWidth: 1, paddingHorizontal: 14, fontSize: 15 },
   consent: { fontSize: 12, lineHeight: 18, textAlign: 'center' },
+  dividerRow: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+  divider: { flex: 1, height: 1 },
+  dividerText: { fontSize: 13 },
+  googleBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 10,
+    height: 50,
+    borderRadius: 12,
+    borderWidth: 1.5,
+    paddingHorizontal: 16,
+  },
+  googleIcon: { fontSize: 20, fontWeight: '700', color: '#4285F4' },
+  googleLabel: { fontSize: 15, fontWeight: '600' },
   footer: { flexDirection: 'row', justifyContent: 'center' },
   footerText: { fontSize: 14 },
   footerLink: { fontSize: 14, fontWeight: '600' },

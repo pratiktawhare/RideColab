@@ -15,6 +15,7 @@ import { useRouter } from 'expo-router';
 import { useThemeStore } from '@/store/themeStore';
 import { useAuthStore } from '@/store/authStore';
 import { authApi, userApi } from '@/services/api';
+import { signOutGoogle } from '@/services/googleAuth';
 import { useTranslation, setAppLanguage, SupportedLanguage } from '@/i18n';
 import Constants from 'expo-constants';
 
@@ -52,6 +53,7 @@ export default function AccountScreen() {
         style: 'destructive',
         onPress: async () => {
           try { await authApi.logout(); } catch { /* ignore */ }
+          await signOutGoogle();
           logout();
         },
       },

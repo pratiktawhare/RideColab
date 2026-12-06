@@ -6,30 +6,17 @@
 // expo-auth-session was removed because Google blocks its browser-based OAuth
 // flow with Error 400: "doesn't comply with OAuth 2.0 policy for keeping apps secure."
 // ─────────────────────────────────────────────────────────────
-import React, { useState, useEffect } from 'react';
+import React, { useState } from 'react';
 import {
   View, Text, TextInput, TouchableOpacity, StyleSheet,
-  KeyboardAvoidingView, Platform, ScrollView, Alert, ActivityIndicator,
+  KeyboardAvoidingView, Platform, ScrollView, Alert, Image,
 } from 'react-native';
 import { useRouter } from 'expo-router';
-import {
-  GoogleSignin,
-  GoogleSigninButton,
-  statusCodes,
-  isErrorWithCode,
-} from '@react-native-google-signin/google-signin';
 import { AppButton } from '@/components/AppButton';
 import { useThemeStore } from '@/store/themeStore';
 import { useAuthStore } from '@/store/authStore';
 import { authApi } from '@/services/api';
-import { env } from '@/constants/env';
-
-// Configure Google Sign-In once at module level.
-// webClientId = Web Client ID (used to get an ID token the server can verify).
-// The Android key is handled by the plugin using package name + SHA-1.
-GoogleSignin.configure({
-  webClientId: env.GOOGLE_CLIENT_ID,
-});
+import { signInWithGoogle } from '@/services/googleAuth';
 
 export default function LoginScreen() {
   const router = useRouter();
@@ -44,42 +31,12 @@ export default function LoginScreen() {
 
   // ── Native Google Sign-In ──────────────────────────────────
   const handleGoogleSignIn = async () => {
-    if (Platform.OS === 'web') {
-      Alert.alert('Notice', 'Google sign-in is supported on the mobile app.');
-      return;
-    }
     setLoading(true);
     try {
-      await GoogleSignin.hasPlayServices({ showPlayServicesUpdateDialog: true });
-      const response = await GoogleSignin.signIn();
-      const idToken = response.data?.idToken;
-      if (!idToken) {
-        Alert.alert('Sign in failed', 'No ID token returned from Google.');
-        return;
-      }
-      // Exchange ID token for RideColab JWTs via server
-      const data = await authApi.googleIdToken(idToken);
-      setTokens(data.access_token, data.refresh_token);
-      setUser(data.user);
-      // Navigation handled by root layout auth gate
-    } catch (err: unknown) {
-      if (isErrorWithCode(err)) {
-        switch (err.code) {
-          case statusCodes.SIGN_IN_CANCELLED:
-            // User cancelled — silent
-            break;
-          case statusCodes.IN_PROGRESS:
-            Alert.alert('Sign in in progress', 'Please wait...');
-            break;
-          case statusCodes.PLAY_SERVICES_NOT_AVAILABLE:
-            Alert.alert('Play Services unavailable', 'Google Play Services is required for Google Sign-In.');
-            break;
-          default:
-            Alert.alert('Sign in failed', err.message ?? 'Unknown error');
-        }
-      } else {
-        const msg = err instanceof Error ? err.message : 'Google sign-in failed';
-        Alert.alert('Sign in failed', msg);
+      const data = await signInWithGoogle();
+      if (data) {
+        setTokens(data.access_token, data.refresh_token);
+        setUser(data.user);
       }
     } finally {
       setLoading(false);
@@ -114,9 +71,11 @@ export default function LoginScreen() {
       <ScrollView contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled">
         {/* Logo */}
         <View style={styles.header}>
-          <View style={[styles.logoWrap, { backgroundColor: c.accent }]}>
-            <Text style={styles.logoText}>RC</Text>
-          </View>
+          <Image
+            source={require('@/assets/icon.png')}
+            style={styles.logoImage}
+            accessibilityLabel="RideColab logo"
+          />
           <Text style={[styles.appName, { color: c.text }]}>RideColab</Text>
           <Text style={[styles.tagline, { color: c.textSecondary }]}>
             Share the road. Split the cost.{'\n'}Nobody profits.
@@ -205,8 +164,7 @@ const styles = StyleSheet.create({
   root: { flex: 1 },
   scroll: { flexGrow: 1, padding: 24, justifyContent: 'center', gap: 24 },
   header: { alignItems: 'center', gap: 8 },
-  logoWrap: { width: 72, height: 72, borderRadius: 22, alignItems: 'center', justifyContent: 'center' },
-  logoText: { fontSize: 26, fontWeight: '800', color: '#FFFFFF' },
+  logoImage: { width: 76, height: 76, borderRadius: 20 },
   appName: { fontSize: 28, fontWeight: '800', letterSpacing: -0.5 },
   tagline: { fontSize: 14, textAlign: 'center', lineHeight: 20 },
   card: { borderRadius: 20, padding: 24, borderWidth: 1, gap: 14 },
