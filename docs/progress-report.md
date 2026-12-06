@@ -20,8 +20,8 @@
 | 9 | Live Ride and Safety | ✅ Complete | `phase-9` | Pending | 2026-11-03 |
 | 10 | Payments, Ratings and Trust | ✅ Complete | `phase-10` | Pending | 2026-11-16 |
 | 11 | Communities, Ride Alerts & Admin Console | ✅ Complete | `phase-11` | Pending | 2026-12-06 |
-| 12 | Creative Features Pack | ⏳ Not started | — | — | — |
-| 13 | Data Science | ⏳ Not started | — | — | — |
+| 12 | Smart Commuter Experience & Offline Resilience | ✅ Complete | `phase-12` | Pending | 2026-12-06 |
+| 13 | Data Science, Route Simulation & Ranking Calibration | ✅ Complete | `phase-13` | Pending | 2026-12-06 |
 | 14 | Hardening and Polish | ⏳ Not started | — | — | — |
 | 15 | Deployment and Distribution | ⏳ Not started | — | — | — |
 
@@ -685,12 +685,48 @@ Tests: 9 passed, 9 total
 ---
 
 ### Phase 12 Report
-**Status**: ⏳ Not started
+**Status**: ✅ Complete — 2026-12-06 *(Rain Mode removed from plan per user request)*
+
+#### What Was Built:
+- **Database Migration (`server/src/db/migrations/010_phase12_commuter_pack.sql`)**:
+  - Added `user_saved_places` (`home`, `work`, `college`, `transit`, `custom`), `commute_schedules` (weekdays, time, PostGIS origin/dest points), `carpool_pools`, `carpool_pool_members`, `pool_turn_logs`, and `user_badges`.
+- **Backend Services & Routes (`server/`)**:
+  - `savedPlaces.ts` & `routes/commuter.ts`: `GET/POST/DELETE /api/v1/users/me/saved-places(/:id)` (up to 15 saved pins per commuter).
+  - `commuteSchedules.ts` & `routes/commuter.ts`: `GET/POST/DELETE /api/v1/users/me/schedules(/:id)` plus `GET /api/v1/users/me/schedule-suggestions` matching today's IST active routines against open PostGIS corridor trips.
+  - `pools.ts` & `routes/pools.ts`: Informal Carpool Buddy Pools (`GET/POST /api/v1/pools`, `POST /join-by-code`, `POST /:id/join`, `GET /:id`, `DELETE /:id/leave`, `POST /:id/turns`) tracking driving turns with ₹0 handled by the app.
+  - `badges.ts` & `routes/savings.ts`: `GET /api/v1/users/me/badges` and automatic milestone awarding (`first_ride`, `ten_trips`, `eco_warrior`, `reliable_host`, `trusted_commuter`) wired into `completeBooking` and `POST /trips/:id/complete`.
+- **Mobile App (`client/`)**:
+  - `PlaceSearch.tsx`: Surfaces user's Saved Places right under `Use Current Location` for 1-tap pickup/destination selection.
+  - `saved-places.tsx`: Manage Saved Places and Daily Commute Schedules with live today match suggestions.
+  - `pools.tsx`: Create/join Buddy Carpool Pools by code and log non-monetary driving turns (`+1 Turn`).
+  - `savings.tsx`: Achievement Badges grid (unlocked + progress) and `"Share Your Pune Impact Card"` via native `Share.share`.
+  - `offlineStore.ts` & `OfflineBanner.tsx`: Persistent SecureStore action queue (`rate_booking`, `cash_ack`, `safe_arrival`) with automatic flush on reconnect, wired into `rate-ride.tsx`, `booking-detail.tsx`, and `_layout.tsx`.
+  - `(tabs)/index.tsx`, `(tabs)/community.tsx`, `(tabs)/account.tsx`: Added Scheduled Commutes strip on Home and quick entry points for Saved Places, Schedules, and Buddy Pools.
+
+#### Test Results:
+- `npx tsc -p server --noEmit` → 0 errors
+- `npx tsc -p client --noEmit` → 0 errors
+- `npm --prefix server test tests/phase12.test.ts tests/phase11.test.ts` → **2 suites passed (`tests/phase12.test.ts`, `tests/phase11.test.ts`), 13 passed, 0 failed**.
 
 ---
 
 ### Phase 13 Report
-**Status**: ⏳ Not started
+**Status**: ✅ Complete — 2026-12-06
+
+#### What Was Built:
+- **Local Python Simulation & Data Science Suite (`notebooks/`)**:
+  - `notebooks/requirements.txt`, `notebooks/README.md`, `notebooks/build_and_run.py` (reproducible generator & executor via `nbformat` + `nbclient`).
+  - `01_pune_network.ipynb`: Extracted the live OpenStreetMap Pune Metro arterial road network via `OSMnx` (`4,280` nodes, `8,488` edges), saved locally to `notebooks/data/pune_network.graphml`.
+  - `02_commuter_simulator.ipynb`: Simulated `5,000` Pune commuter trips (`08:30` / `18:15` peaks + intermediate corridors) and `8,000` passenger requests across 16 Pune hubs (**SIMULATED**).
+  - `03_matching_comparison.ipynb`: Benchmarked 3 strategies (`8,000` requests vs `750` daily supply): Stopover + Sub-Route Tail (`ST_LineSubstring`, ±90m) achieved **98.0% match rate** vs **78.1%** (straight corridor) and **54.0%** (start/end baseline) while keeping detour low (**0.92 km**, **SIMULATED**).
+  - `04_ranking_model.ipynb`: Evaluated `10,000` simulated 5-candidate search slates across Rule Weights (`ROC-AUC 0.7348`), **Logistic Regression (`ROC-AUC 0.7646`, `PR-AUC 0.9323`, `NDCG@5 0.9689`)**, and Gradient Boosted Trees (`ROC-AUC 0.7568`, `NDCG@5 0.9697`).
+  - `05_export_and_telemetry.ipynb`: Verified `ROC-AUC >= 0.75`, exported normalized calibrated weights (`route_overlap: 0.1796`, `time_fit: 0.1557`, `detour: 0.1306`, `trust: 0.2645`, `preferences: 0.2696`) to `server/src/data/ranking_weights.json`, and captured read-only Neon Postgres pilot baseline telemetry (`6` users, `11` trips, `19.26 MB`).
+  - `06_demand_hotspots.ipynb`: Spherical `DBSCAN` clustering across `8,000` simulated pickup requests identified `8` primary Pune clusters.
+- **Evaluation Report (`docs/evaluation.md`)**: Complete comparison tables, methodology, **SIMULATED** labels, and separate pre-pilot Neon Postgres telemetry.
+
+#### Verification Results:
+- `python -u notebooks/build_and_run.py` → all 6 notebooks (`01`–`06`) executed cleanly, exit code `0`.
+- `npm --prefix server test tests/phase7.test.ts` → **1 passed suite, 15 passed tests, 0 failed** (verified `ranking_weights.json` loading & hot-reload with calibrated weights).
 
 ---
 

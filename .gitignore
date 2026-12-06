@@ -44,6 +44,8 @@ __pycache__/
 .venv/
 venv/
 notebooks/data/pune_network.graphml
+notebooks/data/sim_*.csv
+cache/
 
 # Test coverage
 coverage/

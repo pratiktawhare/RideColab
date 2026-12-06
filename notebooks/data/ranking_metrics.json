@@ -1,0 +1,20 @@
+{
+  "rule_weights": {
+    "roc_auc": 0.7348,
+    "pr_auc": 0.9215,
+    "top3_acceptance_pct": 100.0,
+    "ndcg_at_5": 0.9643
+  },
+  "logistic_regression": {
+    "roc_auc": 0.7646,
+    "pr_auc": 0.9323,
+    "top3_acceptance_pct": 100.0,
+    "ndcg_at_5": 0.9689
+  },
+  "gradient_boosted_trees": {
+    "roc_auc": 0.7568,
+    "pr_auc": 0.9257,
+    "top3_acceptance_pct": 100.0,
+    "ndcg_at_5": 0.9697
+  }
+}

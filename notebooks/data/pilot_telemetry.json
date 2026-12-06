@@ -1,0 +1,9 @@
+{
+  "status": "connected",
+  "users_total": 6,
+  "trips_total": 11,
+  "trips_completed": 7,
+  "bookings_total": 7,
+  "communities_approved": 5,
+  "db_size_mb": 19.26
+}

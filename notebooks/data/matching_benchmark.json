@@ -1,0 +1,23 @@
+{
+  "Baseline (nearest start/end)": {
+    "match_rate_pct": 54.0,
+    "avg_walk_m": 467.7,
+    "avg_detour_km": 0.93,
+    "avg_wait_min": 42.8,
+    "seats_filled_pct": 94.1
+  },
+  "Corridor matching (narrow \u00b160m)": {
+    "match_rate_pct": 78.1,
+    "avg_walk_m": 522.9,
+    "avg_detour_km": 1.02,
+    "avg_wait_min": 29.7,
+    "seats_filled_pct": 96.7
+  },
+  "Stopover + sub-route tail (\u00b190m)": {
+    "match_rate_pct": 98.0,
+    "avg_walk_m": 475.9,
+    "avg_detour_km": 0.92,
+    "avg_wait_min": 43.2,
+    "seats_filled_pct": 98.4
+  }
+}

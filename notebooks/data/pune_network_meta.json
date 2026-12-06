@@ -1,0 +1,89 @@
+{
+  "source": "osmnx_live",
+  "nodes": 4280,
+  "edges": 8488,
+  "hubs": {
+    "Zeal College (Narhe)": [
+      18.4488,
+      73.8256
+    ],
+    "Katraj Chowk": [
+      18.4529,
+      73.8652
+    ],
+    "Swargate": [
+      18.5018,
+      73.8576
+    ],
+    "Shivajinagar": [
+      18.5308,
+      73.8474
+    ],
+    "Deccan Gymkhana": [
+      18.5167,
+      73.8414
+    ],
+    "Kothrud Depot": [
+      18.5074,
+      73.8077
+    ],
+    "Karve Nagar": [
+      18.491,
+      73.821
+    ],
+    "Aundh": [
+      18.558,
+      73.8072
+    ],
+    "Baner": [
+      18.559,
+      73.7868
+    ],
+    "Wakad": [
+      18.5987,
+      73.7634
+    ],
+    "Hinjewadi Phase 1": [
+      18.5912,
+      73.7386
+    ],
+    "Hinjewadi Phase 2": [
+      18.5978,
+      73.7128
+    ],
+    "Koregaon Park": [
+      18.5362,
+      73.894
+    ],
+    "Viman Nagar": [
+      18.5679,
+      73.9143
+    ],
+    "Magarpatta City": [
+      18.5134,
+      73.9315
+    ],
+    "Pune Station": [
+      18.5284,
+      73.8744
+    ]
+  },
+  "hub_nodes": {
+    "Zeal College (Narhe)": "245645304",
+    "Katraj Chowk": "2621107755",
+    "Swargate": "1645621277",
+    "Shivajinagar": "1328250920",
+    "Deccan Gymkhana": "2273970898",
+    "Kothrud Depot": "2092676661",
+    "Karve Nagar": "2252147582",
+    "Aundh": "763455745",
+    "Baner": "2566560227",
+    "Wakad": "10125350899",
+    "Hinjewadi Phase 1": "12414887062",
+    "Hinjewadi Phase 2": "12017297530",
+    "Koregaon Park": "313794845",
+    "Viman Nagar": "636345744",
+    "Magarpatta City": "1704513524",
+    "Pune Station": "1240259050"
+  }
+}
