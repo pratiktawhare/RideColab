@@ -190,23 +190,49 @@ async function seed(): Promise<void> {
 
     // ── Demo users
     const demoHash = await bcrypt.hash('Demo@1234', 12);
+    let demoRiderId: string | null = null;
     for (const u of [
       { email: 'rider@demo.ridecolab.dev', name: 'Demo Rider', mode: 'rider' },
       { email: 'passenger@demo.ridecolab.dev', name: 'Demo Passenger', mode: 'passenger' },
+      { email: 'passenger2@demo.ridecolab.dev', name: 'Demo Passenger 2', mode: 'passenger' },
     ]) {
-      const exists = await client.query('SELECT id FROM users WHERE email = $1', [u.email]);
+      const exists = await client.query<{ id: string }>('SELECT id FROM users WHERE email = $1', [u.email]);
+      let uid: string;
       if (exists.rows.length === 0) {
         const { rows } = await client.query<{ id: string }>(
           `INSERT INTO users (email, password_hash, name, mode, consent_given_at)
            VALUES ($1, $2, $3, $4, NOW()) RETURNING id`,
           [u.email, demoHash, u.name, u.mode],
         );
+        uid = rows[0]!.id;
         await client.query(
           'INSERT INTO trust_scores (user_id) VALUES ($1) ON CONFLICT DO NOTHING',
-          // eslint-disable-next-line @typescript-eslint/no-non-null-assertion
-          [rows[0]!.id],
+          [uid],
         );
         logger.info({ email: u.email }, 'Demo user created');
+      } else {
+        uid = exists.rows[0]!.id;
+      }
+      if (u.email === 'rider@demo.ridecolab.dev') {
+        demoRiderId = uid;
+      }
+    }
+
+    // ── Ensure Demo Rider has at least one active vehicle for CI & demo flows
+    if (demoRiderId) {
+      const vehExists = await client.query('SELECT id FROM vehicles WHERE user_id = $1 LIMIT 1', [demoRiderId]);
+      if (vehExists.rows.length === 0) {
+        const catRes = await client.query<{ id: string }>(
+          `SELECT id FROM vehicle_catalog WHERE type = 'car' ORDER BY make ASC, model ASC LIMIT 1`,
+        );
+        if (catRes.rows[0]) {
+          await client.query(
+            `INSERT INTO vehicles (user_id, catalog_id, plate_number, color, seats_offered, is_private_plate, verification_status)
+             VALUES ($1, $2, 'MH12DEMO01', 'Silver', 3, TRUE, 'verified')`,
+            [demoRiderId, catRes.rows[0].id],
+          );
+          logger.info('Demo rider default vehicle seeded');
+        }
       }
     }
   });
